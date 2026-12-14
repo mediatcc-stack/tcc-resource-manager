@@ -270,6 +270,9 @@ const RoomBookingSystem: React.FC<RoomBookingSystemProps> = ({ showToast, isAdmi
       }
 
       // --- Send LINE Notification ---
+      // ตั้งแต่ Worker v3.2 แจ้งเตือนจองห้องไม่ส่งเข้ากลุ่มทันที (ROOM_NOTIFY_MODE=daily)
+      // Worker ตอบ { success: true, deferred: true } แล้วรวมไปไว้ในสรุป 06:00 น. แทน
+      // ยังเรียก /notify ไว้เหมือนเดิม เพื่อให้สลับกลับเป็นส่งทันทีได้จาก Worker ที่เดียว
       // ลิงก์เอกสารแนบ — ใส่ไว้ท้ายข้อความ LINE จะทำให้กดเปิดได้เลยจากในแชท
       // (ตรวจว่าเป็น URL จริงก่อน กันข้อความมั่ว ๆ ที่ผู้จองพิมพ์ลงช่องนี้)
       const attachmentLine = (url?: string) => {

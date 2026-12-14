@@ -108,6 +108,41 @@ export interface WorkerStatus {
      * (RECIPIENT_ID / REPAIR_GROUP_ID) แทน (Worker รุ่นก่อน v3.1 ไม่ส่งค่านี้มา)
      */
     topicCounts?: Record<NotificationTopic, number> | null;
+    /**
+     * โควตาข้อความ LINE เดือนนี้ (ถาม LINE สด) — LINE นับ 1 ข้อความต่อสมาชิก 1 คน
+     * null = ไม่ได้ตั้ง token, error = ถาม LINE ไม่สำเร็จ (Worker ก่อน v3.2 ไม่ส่งค่านี้มา)
+     */
+    lineQuota?: LineQuota | null;
+    /** daily = แจ้งเตือนจองห้องรวมเป็นสรุป 06:00 น., realtime = ส่งทันทีทุกครั้ง */
+    roomNotifyMode?: 'daily' | 'realtime';
+    /** ผลการสรุปจองห้องรอบล่าสุด — null = cron ยังไม่เคยทำงาน (ยังไม่ตั้ง Cron Trigger) */
+    dailySummary?: DailySummaryState | null;
+}
+
+export interface LineQuota {
+    /** จำนวนข้อความต่อเดือนของแพ็กเกจ (null = ไม่จำกัด หรืออ่านไม่ได้) */
+    limit?: number | null;
+    used?: number | null;
+    remaining?: number | null;
+    unlimited?: boolean;
+    error?: string;
+}
+
+export interface DailySummaryState {
+    lastRunAt?: string;
+    lastSentAt?: string;
+    lastDoneDate?: string;
+    lastResult?: {
+        date?: string;
+        todayCount?: number;
+        newCount?: number;
+        sent?: number;
+        total?: number;
+        /** empty = ไม่มีอะไรต้องแจ้ง, realtime = โหมดส่งทันที ไม่ต้องสรุป */
+        skipped?: 'empty' | 'realtime';
+        fallback?: string | null;
+        error?: string | null;
+    };
 }
 
 /** หัวข้อแจ้งเตือนที่กลุ่มหนึ่งสมัครรับได้ (ตรงกับ ALL_TOPICS ใน cloudflare-worker.js) */
@@ -135,6 +170,8 @@ export interface NotificationRecipient {
     membership?: 'in' | 'out' | 'unknown';
     /** true = กลุ่มนี้เคยถูกตีว่าบอทไม่อยู่ แต่ LINE ยืนยันว่ายังอยู่ จึงเพิ่งเปิดรับกลับให้ */
     reactivated?: boolean;
+    /** จำนวนสมาชิก = จำนวนข้อความที่ใช้ต่อการส่งเข้ากลุ่มนี้ 1 ครั้ง (null = ถาม LINE ไม่ได้) */
+    memberCount?: number | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
