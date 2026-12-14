@@ -2,7 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Booking, Room } from '../../types';
 import Button from '../shared/Button';
-import RoomAvailabilityTimeline from './RoomAvailabilityTimeline';
+import { formatSubmittedAt } from '../../constants';
 import { Calendar, Clock } from 'lucide-react';
 
 interface BookingDetailsModalProps {
@@ -44,12 +44,9 @@ const BookingDetailsModal: React.FC<BookingDetailsModalProps> = ({ isOpen, onClo
                 </div>
                 
                 <div className="p-6 space-y-6">
-                    <div>
-                        <h4 className="text-sm font-bold text-on-surface mb-3">ภาพรวมเวลา</h4>
-                        <RoomAvailabilityTimeline bookings={bookings} simplified={false}/>
-                    </div>
-
-                    <div className="max-h-[30vh] overflow-y-auto pr-2">
+                    {/* เดิมมีแถบ "ภาพรวมเวลา" 07:00–19:00 ด้านบน — เอาออกตามที่ผู้ใช้ขอ (ดูยาก)
+                        รายการด้านล่างบอกช่วงเวลาที่จองไว้ครบอยู่แล้ว จึงให้รายการสูงขึ้นแทน */}
+                    <div className="max-h-[50vh] overflow-y-auto pr-2">
                         <h4 className="text-sm font-bold text-on-surface mb-3">รายการจอง</h4>
                         {bookings.length > 0 ? (
                             <div className="space-y-3">
@@ -61,6 +58,9 @@ const BookingDetailsModal: React.FC<BookingDetailsModalProps> = ({ isOpen, onClo
                                         <div className="pl-4 mt-1 border-l-2 border-blue-100 ml-1 space-y-1">
                                            <p className="text-xs text-on-surface"><strong className="font-semibold text-on-surface-variant">เรื่อง:</strong> {booking.purpose}</p>
                                            <p className="text-xs text-on-surface"><strong className="font-semibold text-on-surface-variant">ผู้จอง:</strong> {booking.bookerName}</p>
+                                           {formatSubmittedAt(booking.createdAt) && (
+                                             <p className="text-xs text-on-surface"><strong className="font-semibold text-on-surface-variant">ส่งคำขอ:</strong> {formatSubmittedAt(booking.createdAt)}</p>
+                                           )}
                                            {booking.roomArrangement && (
                                              <p className="text-xs text-on-surface">
                                                <strong className="font-semibold text-on-surface-variant">จัดห้อง:</strong>{' '}

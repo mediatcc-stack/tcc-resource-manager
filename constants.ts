@@ -165,3 +165,18 @@ export const safeHref = (url?: string): string | undefined => {
         }
     }
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  formatSubmittedAt — เวลาที่ผู้จองกดส่งคำขอ (booking.createdAt) เช่น "13 ธ.ค. 69 · 14:32 น."
+//  ใช้เวลาไทยเสมอ ไม่ขึ้นกับเขตเวลาของเครื่องที่เปิดดู
+//  คืน null ถ้าไม่มีค่าหรืออ่านไม่ได้ (ข้อมูลเก่าบางรายการไม่มี createdAt)
+//  ⚠️ แก้ไขการจองภายหลังไม่เปลี่ยน createdAt — ค่านี้จึงเป็นเวลาที่ส่งคำขอครั้งแรกเสมอ
+// ─────────────────────────────────────────────────────────────────────────────
+export const formatSubmittedAt = (iso?: string): string | null => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const date = d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'Asia/Bangkok' });
+    const time = d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' });
+    return `${date} · ${time} น.`;
+};
