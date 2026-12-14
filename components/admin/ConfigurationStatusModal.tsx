@@ -21,19 +21,29 @@ interface StatusItemProps {
   isOk: boolean;
   okText?: string;
   failText: string;
+  /** ยังตัดสินไม่ได้ (เช่น รอ cron ทำงานรอบแรก) — แสดงสีเหลือง ไม่นับเป็นปัญหา */
+  pending?: boolean;
 }
 
-const StatusItem: React.FC<StatusItemProps> = ({ label, isOk, okText, failText }) => (
-  <li className={`flex items-start justify-between p-4 rounded-lg ${isOk ? 'bg-green-50' : 'bg-red-50'}`}>
-    <div className="flex items-center gap-3">
-      <span className="text-xl">{isOk ? '✅' : '❌'}</span>
-      <span className="font-bold text-sm text-on-surface">{label}</span>
-    </div>
-    <p className={`text-xs font-semibold text-right ${isOk ? 'text-green-700' : 'text-red-700'}`}>
-      {isOk ? (okText || 'ตั้งค่าเรียบร้อย') : failText}
-    </p>
-  </li>
-);
+const StatusItem: React.FC<StatusItemProps> = ({ label, isOk, okText, failText, pending = false }) => {
+  const tone = isOk ? 'ok' : pending ? 'pending' : 'fail';
+  const styles = {
+    ok: { box: 'bg-green-50', icon: '✅', text: 'text-green-700' },
+    pending: { box: 'bg-amber-50', icon: '⏳', text: 'text-amber-800' },
+    fail: { box: 'bg-red-50', icon: '❌', text: 'text-red-700' },
+  }[tone];
+  return (
+    <li className={`flex items-start justify-between p-4 rounded-lg ${styles.box}`}>
+      <div className="flex items-center gap-3">
+        <span className="text-xl">{styles.icon}</span>
+        <span className="font-bold text-sm text-on-surface">{label}</span>
+      </div>
+      <p className={`text-xs font-semibold text-right ${styles.text}`}>
+        {isOk ? (okText || 'ตั้งค่าเรียบร้อย') : failText}
+      </p>
+    </li>
+  );
+};
 
 /**
  * โควตาข้อความ LINE เดือนนี้
@@ -95,6 +105,7 @@ interface StatusCheck {
   isOk: boolean;
   okText?: string;
   failText: string;
+  pending?: boolean;
 }
 
 /** สถานะสรุปจองห้อง 06:00 น. สำหรับรายการตรวจสอบ */
@@ -105,13 +116,19 @@ const dailySummaryCheck = (status: WorkerStatus): StatusCheck => {
   }
   const state = status.dailySummary;
   const lastRun = state?.lastRunAt ? new Date(state.lastRunAt).getTime() : NaN;
-  // cron ยิงวันละครั้ง — เกิน 26 ชม. แปลว่าไม่ได้ทำงานแล้ว (หรือยังไม่เคยตั้ง)
-  if (!state || Number.isNaN(lastRun) || Date.now() - lastRun > 26 * 60 * 60 * 1000) {
+  // Worker มองไม่เห็นการตั้งค่า Cron Trigger รู้ได้แค่ว่า cron "เคยทำงาน" หรือยัง
+  // ก่อนถึง 06:00 น. รอบแรกจึงตัดสินไม่ได้ — แสดงเป็น "รอ" (เหลือง) ไม่ใช่ปัญหา (แดง)
+  if (!state || Number.isNaN(lastRun)) {
     return {
-      label, isOk: false, okText: '',
-      failText: state?.lastRunAt
-        ? `ไม่ได้ทำงานตั้งแต่ ${formatThaiDateTime(state.lastRunAt)} — ตรวจ Cron Trigger "0 23 * * *" ใน Worker`
-        : 'ยังไม่เคยทำงาน — ตั้ง Cron Trigger "0 23 * * *" ใน Worker',
+      label, isOk: false, pending: true,
+      failText: 'รอรอบแรก 06:00 น. — ถ้าตั้ง Cron Trigger "0 23 * * *" แล้ว จะเป็นสีเขียวหลังทำงานครั้งแรก',
+    };
+  }
+  // cron ยิงวันละครั้ง — เกิน 26 ชม. แปลว่าหยุดทำงานไปแล้ว
+  if (Date.now() - lastRun > 26 * 60 * 60 * 1000) {
+    return {
+      label, isOk: false,
+      failText: `ไม่ได้ทำงานตั้งแต่ ${formatThaiDateTime(state.lastRunAt)} — ตรวจ Cron Trigger "0 23 * * *" ใน Worker`,
     };
   }
   const result = state.lastResult;
@@ -377,7 +394,8 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
               { label: 'ฐานข้อมูลอุปกรณ์', isOk: status.equipmentKvBinding, failText: 'ไม่ได้ผูก KV Namespace' },
               { label: 'ฐานข้อมูลแจ้งซ่อม', isOk: status.repairKvBinding, failText: 'ไม่ได้ผูก KV Namespace' },
             ];
-            const failed = checks.filter(c => !c.isOk).length;
+            const failed = checks.filter(c => !c.isOk && !c.pending).length;
+            const pendingCount = checks.filter(c => !c.isOk && c.pending).length;
             const expanded = isChecklistOpen || failed > 0;   // มีอะไรผิดให้เห็นทันที ไม่ต้องกดหา
 
             return (
@@ -394,7 +412,9 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
                   </span>
                   <span className="flex items-center gap-1.5">
                     <span className={`text-xs font-bold ${failed > 0 ? 'text-red-700' : 'text-green-700'}`}>
-                      {failed > 0 ? `มีปัญหา ${failed} รายการ` : `ปกติทั้งหมด ${checks.length} รายการ`}
+                      {failed > 0 ? `มีปัญหา ${failed} รายการ`
+                        : pendingCount > 0 ? `ปกติ ${checks.length - pendingCount} · รอตรวจ ${pendingCount} รายการ`
+                        : `ปกติทั้งหมด ${checks.length} รายการ`}
                     </span>
                     <ChevronDown className={`w-4 h-4 text-outline transition-transform ${expanded ? 'rotate-180' : ''}`} />
                   </span>
@@ -409,6 +429,7 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
                         isOk={check.isOk}
                         okText={check.okText}
                         failText={check.failText}
+                        pending={check.pending}
                       />
                     ))}
                   </ul>
