@@ -12,7 +12,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 import React from 'react';
-import { WorkerStatus, NotificationRecipient, NotificationTopic, TOPIC_LABELS } from '../../services/apiService';
+import { WorkerStatus, NotificationRecipient, NotificationTopic, TOPIC_LABELS, LineQuota } from '../../services/apiService';
 import { WORKER_BASE_URL } from '../../constants';
 import { ChevronDown, Trash2 } from 'lucide-react';
 
@@ -34,6 +34,95 @@ const StatusItem: React.FC<StatusItemProps> = ({ label, isOk, okText, failText }
     </p>
   </li>
 );
+
+/**
+ * โควตาข้อความ LINE เดือนนี้
+ * ⚠️ LINE นับ 1 ข้อความต่อสมาชิก 1 คน — ส่งเข้ากลุ่ม 25 คน 1 ครั้ง = 25 ข้อความ
+ *    พอโควตาเหลือน้อยกว่าจำนวนสมาชิก LINE จะไม่ส่งเข้ากลุ่มนั้นเลย (ดูเหมือนบอทหลุดกลุ่ม)
+ */
+const QuotaCard: React.FC<{ quota: LineQuota; biggestGroup: NotificationRecipient | null }> = ({ quota, biggestGroup }) => {
+  const { limit, used, remaining, unlimited, error } = quota;
+  const hasLimit = typeof limit === 'number' && typeof used === 'number';
+  const percent = hasLimit && limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  const biggestSize = biggestGroup?.memberCount ?? 0;
+  const notEnough = hasLimit && typeof remaining === 'number' && biggestSize > 0 && remaining < biggestSize;
+  const tone = error ? 'amber' : notEnough || (hasLimit && remaining === 0) ? 'red' : percent >= 80 ? 'amber' : 'green';
+  const toneClasses = {
+    green: { box: 'bg-green-50 border-green-200', bar: 'bg-green-600', text: 'text-green-800' },
+    amber: { box: 'bg-amber-50 border-amber-200', bar: 'bg-amber-500', text: 'text-amber-800' },
+    red: { box: 'bg-red-50 border-red-200', bar: 'bg-red-600', text: 'text-red-700' },
+  }[tone];
+
+  return (
+    <div className={`p-3 rounded-lg border ${toneClasses.box}`}>
+      <div className="flex items-baseline justify-between gap-3">
+        <h4 className="text-sm font-bold text-on-surface">โควตาข้อความ LINE เดือนนี้</h4>
+        <span className={`text-xs font-bold ${toneClasses.text}`}>
+          {error ? 'อ่านจาก LINE ไม่ได้'
+            : unlimited ? `ไม่จำกัด · ใช้ไป ${(used ?? 0).toLocaleString()}`
+            : hasLimit ? `ใช้ไป ${used.toLocaleString()} / ${limit.toLocaleString()} · เหลือ ${(remaining ?? 0).toLocaleString()}`
+            : 'ไม่ทราบ'}
+        </span>
+      </div>
+      {hasLimit && (
+        <div className="h-2 mt-2 rounded-full bg-white/70 overflow-hidden" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+          <div className={`h-full ${toneClasses.bar}`} style={{ width: `${percent}%` }} />
+        </div>
+      )}
+      {error && <p className="text-[11px] text-amber-800 mt-1.5">ถาม LINE ไม่สำเร็จ ({error}) — ลองกด "ตรวจสอบใหม่"</p>}
+      {notEnough && biggestGroup && (
+        <p className="text-[11px] font-semibold text-red-700 mt-2">
+          ⚠️ เหลือไม่พอส่งเข้ากลุ่ม "{biggestGroup.name || biggestGroup.id}" ({biggestSize} คน) — แจ้งเตือนจะไปที่ปลายทางสำรอง (ไลน์ส่วนตัว) แทนจนถึงวันที่ 1 ของเดือนหน้า
+        </p>
+      )}
+      <p className="text-[11px] text-on-surface-variant mt-2">
+        LINE นับ 1 ข้อความต่อสมาชิก 1 คน — ส่งเข้ากลุ่ม 25 คน 1 ครั้ง = 25 ข้อความ · เริ่มนับใหม่วันที่ 1 ของทุกเดือน
+      </p>
+    </div>
+  );
+};
+
+/** เวลาแบบไทยสั้น ๆ เช่น "14 ธ.ค. 06:00 น." */
+const formatThaiDateTime = (iso?: string) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', timeZone: 'Asia/Bangkok' })} ${d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' })} น.`;
+};
+
+interface StatusCheck {
+  label: string;
+  isOk: boolean;
+  okText?: string;
+  failText: string;
+}
+
+/** สถานะสรุปจองห้อง 06:00 น. สำหรับรายการตรวจสอบ */
+const dailySummaryCheck = (status: WorkerStatus): StatusCheck => {
+  const label = 'สรุปจองห้อง 06:00 น.';
+  if (status.roomNotifyMode === 'realtime') {
+    return { label, isOk: true, okText: 'ปิดอยู่ — แจ้งเตือนจองห้องส่งทันที (ROOM_NOTIFY_MODE=realtime)', failText: '' };
+  }
+  const state = status.dailySummary;
+  const lastRun = state?.lastRunAt ? new Date(state.lastRunAt).getTime() : NaN;
+  // cron ยิงวันละครั้ง — เกิน 26 ชม. แปลว่าไม่ได้ทำงานแล้ว (หรือยังไม่เคยตั้ง)
+  if (!state || Number.isNaN(lastRun) || Date.now() - lastRun > 26 * 60 * 60 * 1000) {
+    return {
+      label, isOk: false, okText: '',
+      failText: state?.lastRunAt
+        ? `ไม่ได้ทำงานตั้งแต่ ${formatThaiDateTime(state.lastRunAt)} — ตรวจ Cron Trigger "0 23 * * *" ใน Worker`
+        : 'ยังไม่เคยทำงาน — ตั้ง Cron Trigger "0 23 * * *" ใน Worker',
+    };
+  }
+  const result = state.lastResult;
+  if (result?.error) {
+    return { label, isOk: false, okText: '', failText: `รอบล่าสุดส่งไม่สำเร็จ: ${result.error}` };
+  }
+  const detail = result?.skipped === 'empty'
+    ? 'ไม่มีการจอง จึงไม่ได้ส่ง'
+    : `วันนี้ ${result?.todayCount ?? 0} · จองใหม่ ${result?.newCount ?? 0} รายการ${result?.fallback ? ' (ส่งไปปลายทางสำรอง)' : ''}`;
+  return { label, isOk: true, okText: `${formatThaiDateTime(state.lastRunAt)} — ${detail}`, failText: '' };
+};
 
 interface ConfigurationStatusModalProps {
   isOpen: boolean;
@@ -106,6 +195,15 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
           {isLoading && <p className="text-sm text-on-surface-variant text-center py-4">กำลังตรวจสอบ...</p>}
           {error && <StatusItem label="การเชื่อมต่อ Worker" isOk={false} failText={error} />}
 
+          {status?.lineQuota && (
+            <QuotaCard
+              quota={status.lineQuota}
+              biggestGroup={(recipients || [])
+                .filter(r => r.active && (r.topics || []).length > 0 && typeof r.memberCount === 'number')
+                .sort((a, b) => (b.memberCount ?? 0) - (a.memberCount ?? 0))[0] || null}
+            />
+          )}
+
           {recipients && recipients.length === 0 && !isLoading && (
             <div className="p-3 rounded-lg border border-dashed border-outline-variant bg-surface-container-low text-xs text-on-surface-variant">
               ยังไม่มีกลุ่มไหนลงทะเบียนรับแจ้งเตือน — พิมพ์ <strong className="text-on-surface">@ชื่อบอท เปิดแจ้งเตือน</strong> ในกลุ่ม LINE ที่ต้องการ แล้วกด "ตรวจสอบใหม่"
@@ -117,6 +215,9 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
               <h4 className="text-sm font-bold text-on-surface mb-1">กลุ่มที่รับแจ้งเตือน</h4>
               <p className="text-[11px] text-on-surface-variant mb-3">
                 ติ๊กเลือกว่าแต่ละกลุ่มจะรับแจ้งเตือนเรื่องอะไร — เอาติ๊กออกทั้งหมด = กลุ่มนั้นไม่ได้รับอะไรเลย
+                {status?.roomNotifyMode === 'daily' && (
+                  <> · <strong className="text-on-surface">จองห้อง</strong> ส่งเป็นสรุปวันละครั้งตอน 06:00 น. · <strong className="text-on-surface">แจ้งซ่อม</strong> ส่งทันที</>
+                )}
               </p>
               <ul className="space-y-2">
                 {recipients.map(r => (
@@ -143,6 +244,11 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
                         >
                           {r.id}
                         </button>
+                        {typeof r.memberCount === 'number' && (
+                          <p className="text-[11px] text-on-surface-variant mt-0.5">
+                            👥 {r.memberCount} คน · ส่ง 1 ครั้ง ≈ {r.memberCount} ข้อความ
+                          </p>
+                        )}
                       </div>
                       {r.reactivated && (
                         <span className="shrink-0 text-[10px] font-bold px-2 py-1 rounded-full bg-green-50 text-green-700">
@@ -229,7 +335,7 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
           
           {status && (() => {
             // รวมรายการตรวจสอบไว้เป็นข้อมูล เพื่อนับจำนวนที่ยังไม่ผ่านมาสรุปบนหัวข้อ
-            const checks = [
+            const checks: StatusCheck[] = [
               { label: 'การเชื่อมต่อ Worker', isOk: true, okText: 'เชื่อมต่อสำเร็จ', failText: '' },
               { label: 'LINE Access Token', isOk: status.lineApiToken, failText: 'ไม่ได้ตั้งค่าใน Worker' },
               {
@@ -263,6 +369,8 @@ const ConfigurationStatusModal: React.FC<ConfigurationStatusModalProps> = ({
                     : 'ไม่มีกลุ่มรับ — แจ้งเตือนแจ้งซ่อมไม่ถึงใคร',
                 },
               ] : []),
+              // Worker ก่อน v3.2 ไม่มีสรุป 06:00 น. (ไม่ส่ง roomNotifyMode มา) — ไม่ต้องแสดง
+              ...(status.roomNotifyMode ? [dailySummaryCheck(status)] : []),
               { label: 'LINE Recipient ID', isOk: status.recipientIdSet, failText: 'ไม่ได้ตั้งค่า ID ผู้รับใน Worker' },
               { label: 'LINE กลุ่มแจ้งซ่อม', isOk: status.repairGroupIdSet, failText: 'ไม่ได้ตั้งค่า REPAIR_GROUP_ID ใน Worker' },
               { label: 'ฐานข้อมูลห้องประชุม', isOk: status.roomKvBinding, failText: 'ไม่ได้ผูก KV Namespace' },

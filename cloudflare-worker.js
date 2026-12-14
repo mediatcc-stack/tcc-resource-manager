@@ -89,9 +89,14 @@
  *    https://developers.line.biz/console/
  *    Channel ที่ใช้: ดูชื่อ Channel จาก CHANNEL_ACCESS_TOKEN ใน Settings
  *
- *  แจ้งเตือนอัตโนมัติทุกเช้า (Scheduled): ❌ ปิดการใช้งานแล้ว (v2.13)
- *    ถ้ายังมี Cron Trigger ค้างที่ Dashboard → Settings → Triggers ให้ลบทิ้งได้เลย
- *    ดูรายการจองแทนได้ที่แท็บ "ตารางการจอง" ในเว็บ หรือพิมพ์ @ชื่อบอท จองวันนี้ ในกลุ่ม
+ *  แจ้งเตือนจองห้อง = สรุปวันละครั้ง 06:00 น. / แจ้งซ่อม = ส่งทันที (v3.2)
+ *    ⚠️ LINE นับข้อความ push ตาม "จำนวนสมาชิกในกลุ่ม" ส่งเข้ากลุ่ม 25 คน 1 ครั้ง = 25 ข้อความ
+ *       แจ้งเตือนจองห้องทุกครั้งจึงกินโควตาเร็วมาก — ตอนนี้ /notify ของจองห้องไม่ส่งทันที
+ *       แต่รวมไว้ส่งในสรุปตอนเช้าแทน (ดู runDailyRoomSummary)
+ *    ต้องตั้ง Cron Trigger: Dashboard → tcc-line-notifier → Settings → Triggers → Cron
+ *      "0 23 * * *"  (23:00 UTC = 06:00 น. ไทย — cron ใช้เวลา UTC เสมอ)
+ *    อยากกลับไปส่งทันทีแบบเดิม → ตั้งตัวแปร ROOM_NOTIFY_MODE = realtime
+ *    ดูโควตาคงเหลือ + สถานะสรุปเช้าได้ที่หน้าแอดมิน → ปุ่มเกียร์
  *
  * ═══════════════════════════════════════════════════════════════════════════════
  *  🔐  Environment Variables (ตั้งค่าใน Cloudflare Dashboard → Settings)
@@ -120,6 +125,9 @@
  *  │  ALLOWED_ORIGINS         │  Origin ที่เรียก API ได้ คั่นด้วย comma       │
  *  │                          │  (ค่าเริ่มต้นครอบคลุม pages.dev + localhost)  │
  *  │                          │  ใส่เพิ่มเมื่อย้ายไปโดเมนของวิทยาลัยเอง        │
+ *  │  ROOM_NOTIFY_MODE        │  daily (ค่าเริ่มต้น) = แจ้งเตือนจองห้องรวม    │
+ *  │                          │  เป็นสรุป 06:00 น. / realtime = ส่งทันที      │
+ *  │                          │  ทุกครั้งที่จอง (กินโควตา LINE มาก)            │
  *  │  ADMIN_TOKEN_SECRET      │  กุญแจเซ็นตั๋วแอดมิน — ถ้าไม่ตั้ง จะใช้       │
  *  │                          │  ADMIN_PASSWORD เซ็นแทน (ตั้งไว้ดีกว่า       │
  *  │                          │  เพราะเปลี่ยนรหัสผ่านแล้วคนที่ล็อกอินค้างอยู่  │
@@ -185,6 +193,9 @@
  *                                  ไม่ระบุ → ส่งเข้า recipient ทั่วไปทุกคน (จองห้อง)
  *                                  ตอบกลับ { success, sent, failed, total, error? }
  *                                  success = false เมื่อส่งไม่ถึงสักปลายทาง
+ *                                  จองห้อง + ROOM_NOTIFY_MODE=daily → ไม่ส่งทันที
+ *                                  ตอบ { success: true, deferred: true } (ไปอยู่ในสรุป 06:00)
+ *                                  quotaExceeded: true = ส่งไม่ได้เพราะโควตารายเดือนหมด
  *    GET  /recipients           → ดูรายชื่อผู้รับแจ้งเตือน
  *                                  [{ id, name, type, active, topics, membership, reactivated }]
  *                                  name ดึงสดจาก LINE API ทุกครั้ง (ไม่แคช)
@@ -192,6 +203,7 @@
  *                                  membership: ผลถาม LINE ตอนนี้ in / out / unknown
  *                                  reactivated: true = เพิ่งเปิดรับกลับ (บอทยังอยู่จริง)
  *                                  topics: หัวข้อที่กลุ่มนั้นรับ (rooms / repairs)
+ *                                  memberCount: จำนวนสมาชิก (= ข้อความที่ใช้ต่อการส่ง 1 ครั้ง)
  *    POST /recipients           → Body: { id, topics: ["rooms","repairs"] }
  *                                  ตั้งว่ากลุ่มนี้รับแจ้งเตือนเรื่องอะไรบ้าง
  *                                  ([] = ไม่รับอะไรเลย) — หน้าแอดมินเรียกเมื่อติ๊ก
@@ -199,7 +211,9 @@
  *                                  ไม่ได้อยู่แล้ว) — ปกติแค่เอาติ๊กออกก็พอ
  *
  *  ADMIN ONLY (ต้องใส่ทั้ง X-API-Key และ X-Admin-Token):
- *    GET  /status               → สถานะการตั้งค่าของ Worker
+ *    GET  /status               → สถานะการตั้งค่าของ Worker + lineQuota (โควตาข้อความ
+ *                                 เดือนนี้ { limit, used, remaining, unlimited })
+ *                                 + dailySummary (สรุป 06:00 น. ทำงานล่าสุดเมื่อไร/ผลเป็นอย่างไร)
  *    GET/POST/DELETE /recipients → จัดการกลุ่มที่รับแจ้งเตือน
  *    POST /data                 → เฉพาะกรณีที่รายการหายไปเกินครึ่ง (ลบยกชุด)
  *                                 การเพิ่ม/แก้ตามปกติไม่ต้องใช้ตั๋ว
@@ -207,6 +221,20 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *  🛠️  แก้ไขล่าสุด
  * ═══════════════════════════════════════════════════════════════════════════════
+ *  v3.2 (2026-12-14) — ประหยัดโควตาข้อความ LINE
+ *                       ต้นเหตุ: LINE นับ push ตามจำนวนสมาชิกในกลุ่ม ไม่ใช่ตามจำนวนครั้ง
+ *                       โควตาฟรี 300 ข้อความหมดตั้งแต่ต้นเดือน (กลุ่มจองห้อง ~25 คน)
+ *                       พอโควตาเหลือน้อยกว่าจำนวนสมาชิก LINE ตอบ 429 "monthly limit"
+ *                       ระบบเลยส่งไปไลน์ส่วนตัวแทน พร้อมข้อความเตือนว่า "บอทไม่อยู่ในกลุ่ม" ซึ่งผิด
+ *                       • แจ้งเตือนจองห้องไม่ส่งทันทีแล้ว — รวมเป็นสรุปวันละครั้ง 06:00 น.
+ *                         (การจองวันนี้ทั้งหมด + จองใหม่ล่วงหน้าตั้งแต่สรุปรอบก่อน)
+ *                         ส่งเฉพาะกลุ่มที่ติ๊ก "จองห้องประชุม" ไม่มีอะไรต้องแจ้งก็ไม่ส่ง
+ *                         ต้องตั้ง Cron Trigger "0 23 * * *" / ย้อนกลับได้ด้วย ROOM_NOTIFY_MODE=realtime
+ *                       • แจ้งซ่อมยังส่งทันทีเหมือนเดิม
+ *                       • 429 โควตารายเดือนหมด: ไม่ลองซ้ำ, ไม่ตัดกลุ่ม, ข้อความที่ไปปลายทางสำรอง
+ *                         บอกว่า "โควตาหมด" แทนคำแนะนำให้พิมพ์เปิดแจ้งเตือน, หน้าเว็บได้เหตุผลตรง
+ *                       • /status คืน lineQuota + dailySummary, /recipients คืน memberCount
+ *                         หน้าแอดมินแสดงโควตาคงเหลือ + จำนวนสมาชิกแต่ละกลุ่ม
  *  v3.1 (2026-11-04) — แก้กลุ่มจองห้องถูกตีว่า "บอทไม่อยู่ในกลุ่ม" ทั้งที่บอทยังอยู่
  *                       แล้วแจ้งเตือนไปเข้าไลน์ส่วนตัว (RECIPIENT_ID) แทนกลุ่ม
  *                       • push ตอบ 403 → ถาม LINE ซ้ำ (group summary) ก่อน ตัดกลุ่ม
@@ -419,6 +447,17 @@ const NOTIFY_MAX_PER_WINDOW = 20;
 const NOTIFY_WINDOW_SECONDS = 10 * 60;
 /** key ที่บอกว่า migrate ข้อมูลผู้รับแบบเก่า (recipient_ids) มาแล้ว — กันข้อมูลเก่าฟื้นคืนชีพ */
 const LEGACY_MIGRATED_KEY = 'recipient_ids_migrated';
+/**
+ * สถานะของสรุปการจองห้องประจำวัน (06:00 น.) — JSON ก้อนเดียว
+ *   since        = เวลาสรุปรอบที่ส่งสำเร็จล่าสุด การจองที่สร้างหลังจากนี้นับเป็น "จองใหม่"
+ *   lastDoneDate = วันที่ (ไทย) ที่ทำรอบนั้นเสร็จแล้ว — กัน cron ยิงซ้ำในวันเดียวกัน
+ *   lastRunAt / lastSentAt / lastResult = ให้หน้าแอดมินเห็นว่า cron ทำงานอยู่จริง
+ */
+const DAILY_SUMMARY_STATE_KEY = 'daily_summary_state';
+/** สรุปเช้าแสดงรายการ "จองใหม่" ได้สูงสุดเท่านี้ ที่เหลือบอกจำนวนแล้วให้ไปดูในเว็บ */
+const DAILY_SUMMARY_MAX_NEW = 30;
+/** ข้อความเมื่อโควตาข้อความรายเดือนของ LINE หมด (ใช้ทั้งในหน้าเว็บและในไลน์) */
+const QUOTA_EXCEEDED_TEXT = 'โควตาข้อความ LINE เดือนนี้หมดแล้ว (เริ่มนับใหม่วันที่ 1 ของเดือน)';
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Helper รวม — ใช้ซ้ำทั้งไฟล์
@@ -439,6 +478,38 @@ const json = (data, status = 200) =>
       'X-Content-Type-Options': 'nosniff',
     },
   });
+
+/**
+ * วันที่ของไทยในรูปแบบ YYYY-MM-DD (ตรงกับรูปแบบที่หน้าเว็บบันทึกไว้ใน booking.date)
+ * Worker รันด้วย UTC เสมอ — 06:00 น. ไทย = 23:00 UTC ของ "เมื่อวาน" ถ้าใช้วันที่ UTC
+ * ตรง ๆ สรุปเช้าจะกลายเป็นของเมื่อวาน จึงต้องบวก 7 ชม. แล้วอ่านด้วย getUTC*
+ */
+const bangkokDateISO = (date = new Date()) => {
+  const d = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+};
+
+/** แปลง YYYY-MM-DD เป็นวันที่ภาษาไทย เช่น "14 ธ.ค. 2569" */
+const thaiDateLabel = (iso, options = { day: 'numeric', month: 'short', year: 'numeric' }) =>
+  new Date(`${iso}T00:00:00+07:00`).toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', ...options });
+
+/** รูปแบบการจัดห้องที่ผู้จองเลือก → ข้อความที่คนอ่านเข้าใจ */
+const roomArrangementLabel = (a) => {
+  if (!a) return null;
+  if (a === 'classroom') return 'จัดโต๊ะรูปแบบคลาสรูม';
+  if (a === 'u-shape') return 'จัดโต๊ะรูปแบบตัวยู U';
+  if (a.startsWith('other:')) return `จัดโต๊ะ: ${a.slice(6)}`;
+  return null;
+};
+
+/**
+ * แจ้งเตือนจองห้องส่งแบบไหน (ตัวแปร ROOM_NOTIFY_MODE ใน Worker Settings)
+ *   daily    (ค่าเริ่มต้น) = ไม่ส่งทันที รวมเป็นสรุปวันละครั้งตอน 06:00 น.
+ *   realtime              = ส่งทันทีทุกครั้งที่มีคนจอง (แบบเดิม)
+ * แจ้งซ่อมส่งทันทีเสมอ ไม่ขึ้นกับค่านี้
+ */
+const roomNotifyMode = (env) =>
+  String(env.ROOM_NOTIFY_MODE || '').trim().toLowerCase() === 'realtime' ? 'realtime' : 'daily';
 
 /**
  * ตัดข้อความยาวให้อยู่ในลิมิตของ LINE (ข้อความละไม่เกิน 5,000 ตัวอักษร)
@@ -786,8 +857,20 @@ async function callLineApi(env, endpoint, payload) {
 }
 
 /**
+ * 429 แบบ "โควตาข้อความรายเดือนหมด" — LINE ตอบ {"message":"You have reached your monthly limit."}
+ * ต่างจาก 429 แบบส่งถี่เกิน (rate limit) ตรงที่ลองใหม่กี่ครั้งก็ไม่ผ่านจนถึงวันที่ 1
+ *
+ * ⚠️ LINE นับข้อความ push ตาม "จำนวนคนที่ได้รับ" ส่งเข้ากลุ่ม 25 คน 1 ครั้ง = 25 ข้อความ
+ *    พอโควตาเหลือน้อยกว่าจำนวนสมาชิก LINE จะปฏิเสธการส่งเข้ากลุ่มนั้นทั้งก้อน
+ *    แต่ส่งเข้าไลน์ส่วนตัว (1 คน) ยังผ่าน — อาการจึงดูเหมือน "บอทไม่อยู่ในกลุ่ม"
+ */
+const isMonthlyQuotaError = (result) =>
+  result?.status === 429 && /monthly limit/i.test(String(result.body || ''));
+
+/**
  * ส่ง push ไปหาผู้รับหนึ่งราย พร้อมลองใหม่เมื่อเจอปัญหาชั่วคราว
- *   429 = ส่งถี่เกิน/โควตาเดือนเต็ม, 5xx = ฝั่ง LINE มีปัญหา → ลองใหม่ได้
+ *   429 ส่งถี่เกิน, 5xx ฝั่ง LINE มีปัญหา → ลองใหม่ได้
+ *   429 โควตารายเดือนหมด → ไม่ลองใหม่ (ไม่มีทางผ่านจนขึ้นเดือนใหม่)
  *   4xx อื่น = ข้อความหรือผู้รับมีปัญหา → ลองใหม่ก็ไม่ช่วย
  */
 async function pushWithRetry(env, recipientId, messages, maxAttempts = 3) {
@@ -796,7 +879,8 @@ async function pushWithRetry(env, recipientId, messages, maxAttempts = 3) {
     result = await callLineApi(env, 'message/push', { to: recipientId, messages });
     if (result.ok) return result;
 
-    const retriable = result.status === 429 || result.status >= 500 || result.status === 0;
+    const retriable = (result.status === 429 && !isMonthlyQuotaError(result))
+      || result.status >= 500 || result.status === 0;
     if (!retriable || attempt === maxAttempts) return result;
 
     await new Promise(resolve => setTimeout(resolve, 400 * 2 ** (attempt - 1))); // 400ms, 800ms
@@ -808,8 +892,11 @@ async function pushWithRetry(env, recipientId, messages, maxAttempts = 3) {
 const FALLBACK_NOTES = {
   unreachable: '⚠️ ส่งเข้ากลุ่ม LINE ที่รับแจ้งเตือนเรื่องนี้ไม่สำเร็จ ระบบจึงส่งมาที่ปลายทางสำรองแทน',
   none: '⚠️ ตอนนี้ไม่มีกลุ่ม LINE ที่รับแจ้งเตือนเรื่องนี้ ระบบจึงส่งมาที่ปลายทางสำรองแทน',
+  quota: '⚠️ โควตาข้อความ LINE เดือนนี้เหลือไม่พอส่งเข้ากลุ่ม ระบบจึงส่งมาที่ปลายทางสำรองแทน',
 };
 const FALLBACK_HINT = 'แก้ได้โดยพิมพ์ "@ชื่อบอท เปิดแจ้งเตือน" ในกลุ่มที่ต้องการ แล้วกด "ตรวจสอบใหม่" ในหน้าแอดมิน';
+// กรณีโควตาหมด บอทยังอยู่ในกลุ่มตามปกติ — ห้ามแนะนำให้ไปพิมพ์เปิดแจ้งเตือน (ไม่ช่วยอะไร)
+const FALLBACK_HINT_QUOTA = 'LINE นับ 1 ข้อความต่อสมาชิกในกลุ่ม 1 คน ดูโควตาที่เหลือได้ที่หน้าแอดมิน → ปุ่มเกียร์ (เริ่มนับใหม่วันที่ 1 ของเดือน)';
 
 /**
  * ส่ง push ไปผู้รับหนึ่งราย ถ้า LINE ตอบ 403 จะถาม LINE ซ้ำก่อนว่าบอทยังอยู่ในกลุ่มไหม
@@ -820,7 +907,9 @@ async function deliverToRecipient(env, recipientId, messages, { manageState = tr
   const result = await pushWithRetry(env, recipientId, messages);
   if (result.ok) return { recipientId, ok: true };
 
-  console.error(`[LINE Push Error] To: ${recipientId}, Status: ${result.status}, Body: ${result.body}`);
+  const quotaExceeded = isMonthlyQuotaError(result);
+  console.error(`[LINE Push Error] To: ${recipientId}, Status: ${result.status}, Body: ${result.body}` +
+    (quotaExceeded ? ' — โควตาข้อความรายเดือนหมด (ไม่ใช่บอทหลุดกลุ่ม)' : ''));
 
   // 403 = อาจถูกเตะออกจากกลุ่ม/กลุ่มถูกยุบ/ผู้ใช้บล็อก — แต่ก็อาจเป็นปัญหาชั่วคราวของ LINE
   // (401/400 ไม่ตัด เพราะอาจเป็นปัญหาที่ token หรือรูปแบบข้อความ ไม่ใช่ตัวผู้รับ)
@@ -839,7 +928,7 @@ async function deliverToRecipient(env, recipientId, messages, { manageState = tr
       console.warn(`[LINE Push] ${recipientId} — push ตอบ 403 แต่ตรวจสมาชิกได้ "${membership.state}" (HTTP ${membership.status}) — ไม่ตัดออกจากรายการ`);
     }
   }
-  return { recipientId, ok: false, removed, status: result.status, body: result.body };
+  return { recipientId, ok: false, removed, quotaExceeded, status: result.status, body: result.body };
 }
 
 /**
@@ -903,10 +992,13 @@ async function sendNotification(message, env, options = {}) {
     const delivered = results.some(r => r.ok);
     if (!delivered && fallbackId && !recipientIds.includes(fallbackId)) {
       const hadGroups = recipientIds.length > 0 || stored.some(r => r.topics.includes(topic));
-      const reason = hadGroups ? 'unreachable' : 'none';
+      // โควตาหมด: ส่งเข้ากลุ่มไม่ได้ แต่ไลน์ส่วนตัว (1 ข้อความ) อาจยังผ่าน — ต้องบอกเหตุผลให้ตรง
+      const quotaHit = results.some(r => r.quotaExceeded);
+      const reason = quotaHit ? 'quota' : hadGroups ? 'unreachable' : 'none';
       // KV ว่างทั้งหมด = ระบบเก่าที่ใช้ RECIPIENT_ID เป็นผู้รับหลัก — ส่งแบบเดิม ไม่ต้องเตือน
-      const note = stored.length > 0 ? FALLBACK_NOTES[reason] : null;
-      const fallbackText = note ? `${note}\n${FALLBACK_HINT}\n──────────────\n${message}` : message;
+      const note = stored.length > 0 || quotaHit ? FALLBACK_NOTES[reason] : null;
+      const hint = reason === 'quota' ? FALLBACK_HINT_QUOTA : FALLBACK_HINT;
+      const fallbackText = note ? `${note}\n${hint}\n──────────────\n${message}` : message;
       console.warn(`[LINE Push] ส่งเข้ากลุ่มหัวข้อ "${topic}" ไม่ได้ (${reason}) — ใช้ปลายทางสำรองจาก Worker Settings`);
       const fallbackResult = await deliverToRecipient(env, fallbackId, toMessages(fallbackText), { manageState: false });
       fallback = { reason, ok: fallbackResult.ok };
@@ -926,13 +1018,207 @@ async function sendNotification(message, env, options = {}) {
     total: results.length,
     sent: results.length - failedResults.length,
     failed: failedResults.length,
-    errors: failedResults.map(r => `${r.recipientId}: ${r.status === 429 ? 'ส่งไม่ได้ (โควตา/ถี่เกินไป)' : `HTTP ${r.status}`}`),
+    errors: failedResults.map(r => `${r.recipientId}: ${
+      r.quotaExceeded ? QUOTA_EXCEEDED_TEXT : r.status === 429 ? 'ส่งไม่ได้ (โควตา/ถี่เกินไป)' : `HTTP ${r.status}`}`),
     removed: failedResults.filter(r => r.removed).map(r => r.recipientId),
     reactivated,
     fallback,
+    /** true = มีปลายทางที่ส่งไม่ได้เพราะโควตารายเดือนหมด */
+    quotaExceeded: failedResults.some(r => r.quotaExceeded),
   };
   console.log(`[LINE Push] sent=${summary.sent} failed=${summary.failed} total=${summary.total}${fallback ? ` fallback=${fallback.reason}` : ''}`);
   return summary;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  โควตาข้อความ LINE + จำนวนสมาชิกในกลุ่ม (แสดงในหน้าแอดมิน)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** GET ไปที่ LINE API แล้วคืน JSON (คืน null ถ้าไม่สำเร็จ — ไม่ throw) */
+async function getLineJson(env, path) {
+  try {
+    const res = await fetch(`https://api.line.me/v2/bot/${path}`, {
+      headers: { 'Authorization': `Bearer ${env.CHANNEL_ACCESS_TOKEN}` },
+    });
+    if (!res.ok) return { error: `HTTP ${res.status}` };
+    return { data: await res.json().catch(() => ({})) };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+/**
+ * โควตาข้อความเดือนนี้ — { limit, used, remaining, unlimited } หรือ { error }
+ *   limit: null + unlimited: true = แพ็กเกจที่ส่งได้ไม่จำกัด
+ * ⚠️ LINE นับตามจำนวนคนที่ได้รับ ส่งเข้ากลุ่ม 25 คน 1 ครั้ง = 25 ข้อความ
+ */
+async function getLineQuota(env) {
+  if (!env.CHANNEL_ACCESS_TOKEN) return null;
+  const [quota, consumption] = await Promise.all([
+    getLineJson(env, 'message/quota'),
+    getLineJson(env, 'message/quota/consumption'),
+  ]);
+  if (quota.error || consumption.error) return { error: quota.error || consumption.error };
+
+  const unlimited = quota.data.type === 'none';
+  const limit = quota.data.type === 'limited' && Number.isFinite(quota.data.value) ? quota.data.value : null;
+  const used = Number.isFinite(consumption.data.totalUsage) ? consumption.data.totalUsage : null;
+  return {
+    limit,
+    used,
+    remaining: limit !== null && used !== null ? Math.max(0, limit - used) : null,
+    unlimited,
+  };
+}
+
+/** จำนวนสมาชิกในกลุ่ม (= จำนวนข้อความที่ใช้ต่อการส่งเข้ากลุ่ม 1 ครั้ง) — null ถ้าถามไม่ได้ */
+async function getGroupMemberCount(env, id) {
+  if (!id.startsWith('C')) return null;
+  const { data } = await getLineJson(env, `group/${encodeURIComponent(id)}/members/count`);
+  return Number.isFinite(data?.count) ? data.count : null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  สรุปการจองห้องประจำวัน — ส่งวันละครั้งตอน 06:00 น. (Cron Trigger "0 23 * * *")
+// ─────────────────────────────────────────────────────────────────────────────
+//  ทำไมต้องมี: LINE คิดข้อความตามจำนวนสมาชิกในกลุ่ม ส่งแจ้งเตือนจองห้องทันทีทุกครั้ง
+//  เข้ากลุ่ม 25 คน วันละ 3 การจอง = 75 ข้อความ โควตาฟรี 300 ข้อความหมดในไม่กี่วัน
+//  จึงรวมเป็นสรุปเช้าวันละ 1 ครั้งแทน (แจ้งซ่อมยังส่งทันทีเหมือนเดิม)
+//
+//  สรุปมี 2 ส่วน
+//    1. การจองของ "วันนี้" ทั้งหมด (เรียงตามเวลา) — 🆕 = เพิ่งจองหลังสรุปรอบก่อน
+//    2. "จองใหม่ล่วงหน้า" — การจองของวันถัด ๆ ไปที่เพิ่งเข้ามาหลังสรุปรอบก่อน
+//       จะได้เตรียมห้องได้ทัน ไม่ต้องรอถึงเช้าวันนั้น (จองหลายห้อง/หลายวันรวมเป็นรายการเดียว)
+//  ไม่มีทั้งสองส่วน → ไม่ส่ง (ไม่เปลืองโควตา)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * สร้างข้อความสรุป — คืน null ถ้าไม่มีอะไรต้องแจ้ง
+ * @param {Array} bookings ข้อมูลจาก rooms_data
+ * @param {{ todayISO: string, sinceMs: number }} opts sinceMs = การจองที่สร้างหลังเวลานี้นับเป็น "ใหม่"
+ */
+function buildDailyRoomSummary(bookings, { todayISO, sinceMs }) {
+  const active = (Array.isArray(bookings) ? bookings : [])
+    .filter(b => b && b.status === 'จองแล้ว' && typeof b.date === 'string');
+  const isNew = (b) => {
+    const created = Date.parse(b.createdAt);
+    return Number.isFinite(created) && created > sinceMs;
+  };
+  const byTime = (a, b) => String(a.startTime || '').localeCompare(String(b.startTime || ''));
+
+  const today = active.filter(b => b.date === todayISO).sort(byTime);
+
+  // จองใหม่ของวันถัด ๆ ไป — การจองชุดเดียวกัน (groupId เดียวกัน) รวมเป็นรายการเดียว
+  const groups = new Map();
+  for (const b of active.filter(b => b.date > todayISO && isNew(b))) {
+    const key = b.groupId || b.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(b);
+  }
+  const upcoming = [...groups.values()]
+    .map(items => items.sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b)))
+    .sort((a, b) => a[0].date.localeCompare(b[0].date) || byTime(a[0], b[0]));
+
+  if (today.length === 0 && upcoming.length === 0) return null;
+
+  const detailLines = (b) => {
+    const lines = [`📝 ${b.purpose || '-'}`, `👤 ${b.bookerName || '-'}`];
+    const arrangement = roomArrangementLabel(b.roomArrangement);
+    if (arrangement) lines.push(`🪑 ${arrangement}`);
+    const attachment = sanitizeUrl(b.attachmentUrl);
+    if (attachment) lines.push(`📎 เอกสารแนบ: ${attachment}`);
+    return lines;
+  };
+
+  const parts = [
+    `📊 สรุปการจองห้องประชุม`,
+    thaiDateLabel(todayISO, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+    '══════════════',
+  ];
+
+  if (today.length === 0) {
+    parts.push('📅 วันนี้ — ไม่มีการจอง');
+  } else {
+    parts.push(`📅 วันนี้ — ${today.length} รายการ`);
+    today.forEach((b, i) => {
+      parts.push('', `🕐 ${b.startTime}–${b.endTime} น.${isNew(b) ? ' 🆕' : ''}`, `🏢 ${b.roomName}`, ...detailLines(b));
+      if (i < today.length - 1) parts.push('━━━━━━');
+    });
+  }
+
+  if (upcoming.length > 0) {
+    parts.push('', '══════════════', `🆕 จองใหม่ล่วงหน้า — ${upcoming.length} รายการ`);
+    const shown = upcoming.slice(0, DAILY_SUMMARY_MAX_NEW);
+    shown.forEach((items, i) => {
+      const first = items[0];
+      const dates = [...new Set(items.map(b => b.date))];
+      const dateText = dates.length === 1
+        ? thaiDateLabel(dates[0])
+        : `${thaiDateLabel(dates[0])} – ${thaiDateLabel(dates[dates.length - 1])} (${dates.length} วัน)`;
+      const rooms = [...new Set(items.map(b => b.roomName))].join(', ');
+      parts.push('', `📅 ${dateText} | ${first.startTime}–${first.endTime} น.`, `🏢 ${rooms}`, ...detailLines(first));
+      if (i < shown.length - 1) parts.push('━━━━━━');
+    });
+    if (upcoming.length > shown.length) {
+      parts.push('', `…และอีก ${upcoming.length - shown.length} รายการ ดูได้ที่แท็บ "ตารางการจอง" ในเว็บ`);
+    }
+  }
+
+  return { text: parts.join('\n'), todayCount: today.length, newCount: upcoming.length };
+}
+
+/**
+ * ส่งสรุปการจองห้องประจำวันเข้ากลุ่มที่ติ๊กรับ "จองห้องประชุม"
+ * เรียกจาก scheduled() — ทำซ้ำในวันเดียวกันไม่ได้ (กันมี Cron Trigger ค้างหลายตัว)
+ * ส่งไม่สำเร็จ → ไม่ถือว่าเสร็จ trigger ถัดไปในวันเดียวกันลองใหม่ได้ และการจองใหม่
+ * จะยังถูกนับรวมในสรุปรอบหน้า ไม่หล่นหาย
+ */
+async function runDailyRoomSummary(env, now = new Date()) {
+  const KV = env.ROOM_BOOKINGS_KV;
+  const todayISO = bangkokDateISO(now);
+  const state = (await KV.get(DAILY_SUMMARY_STATE_KEY, 'json')) || {};
+  const save = (patch) => KV.put(DAILY_SUMMARY_STATE_KEY, JSON.stringify({ ...state, lastRunAt: now.toISOString(), ...patch }));
+
+  if (roomNotifyMode(env) === 'realtime') {
+    console.log('[Daily Summary] ROOM_NOTIFY_MODE=realtime — แจ้งเตือนจองห้องส่งทันทีอยู่แล้ว ไม่ต้องสรุป');
+    await save({ lastResult: { date: todayISO, skipped: 'realtime' } });
+    return { skipped: 'realtime' };
+  }
+  if (state.lastDoneDate === todayISO) {
+    console.log(`[Daily Summary] ${todayISO} — ทำไปแล้ววันนี้ ข้าม (มี Cron Trigger มากกว่า 1 ตัว?)`);
+    return { skipped: 'already-done' };
+  }
+
+  // ครั้งแรกที่ยังไม่เคยสรุป → นับการจองใน 24 ชม. ที่ผ่านมาเป็น "ใหม่"
+  const sinceParsed = Date.parse(state.since);
+  const sinceMs = Number.isFinite(sinceParsed) ? sinceParsed : now.getTime() - 24 * 60 * 60 * 1000;
+  const bookings = (await KV.get('rooms_data', 'json')) || [];
+  const summary = buildDailyRoomSummary(bookings, { todayISO, sinceMs });
+
+  if (!summary) {
+    console.log(`[Daily Summary] ${todayISO} — ไม่มีการจองวันนี้และไม่มีจองใหม่ ไม่ส่ง`);
+    await save({ since: now.toISOString(), lastDoneDate: todayISO, lastResult: { date: todayISO, todayCount: 0, newCount: 0, skipped: 'empty' } });
+    return { skipped: 'empty' };
+  }
+
+  const result = await sendNotification(summary.text, env, { topic: 'rooms' });
+  const delivered = result.sent > 0;
+  const lastResult = {
+    date: todayISO,
+    todayCount: summary.todayCount,
+    newCount: summary.newCount,
+    sent: result.sent,
+    total: result.total,
+    fallback: result.fallback?.reason || null,
+    error: delivered ? null : (result.quotaExceeded ? QUOTA_EXCEEDED_TEXT : (result.errors[0] || 'ส่งไม่สำเร็จ')),
+  };
+  await save(delivered
+    ? { since: now.toISOString(), lastDoneDate: todayISO, lastSentAt: now.toISOString(), lastResult }
+    : { lastResult });
+
+  console.log(`[Daily Summary] ${todayISO} — วันนี้ ${summary.todayCount}, จองใหม่ ${summary.newCount}, sent=${result.sent}/${result.total}`);
+  if (!delivered) console.error(`[Daily Summary] ส่งไม่สำเร็จ: ${lastResult.error}`);
+  return { ...lastResult, text: summary.text };
 }
 
 /**
@@ -1041,16 +1327,21 @@ export default {
   },
 
   // ───────────────────────────────────────────────────────────────────────────
-  //  scheduled(event, env, ctx) — ปิดการใช้งานแล้ว (ตามที่ผู้ใช้ระบบขอ)
+  //  scheduled(event, env, ctx) — สรุปการจองห้องประจำวัน 06:00 น. (v3.2)
   //
-  //  เดิมส่งสรุปการจองห้องของวันนี้เข้ากลุ่ม LINE ทุกเช้า ตอนนี้เอาออกแล้ว
-  //  เพราะดูจากในเว็บ (แท็บ "ตารางการจอง") หรือพิมพ์ @ชื่อบอท จองวันนี้ ในกลุ่มก็ได้
-  //
-  //  ⚠️ ถ้ายังตั้ง Cron Trigger ค้างไว้ที่ Dashboard → Settings → Triggers
-  //     ให้ลบทิ้งด้วย ฟังก์ชันนี้เหลือไว้เฉย ๆ เพื่อไม่ให้ trigger ที่ค้างอยู่ error
+  //  ตั้ง Cron Trigger ที่ Dashboard → tcc-line-notifier → Settings → Triggers
+  //    "0 23 * * *"  (23:00 UTC = 06:00 น. ไทยของวันถัดไป — cron ใช้เวลา UTC เสมอ)
+  //  มี trigger เก่า "0 1 * * *" ค้างอยู่ก็ไม่ส่งซ้ำ (วันละครั้ง) แต่ควรลบทิ้ง
+  //  ดูได้ว่า cron ทำงานไหมที่หน้าแอดมิน → ปุ่มเกียร์ → "สรุปจองห้อง 06:00 น."
   // ───────────────────────────────────────────────────────────────────────────
   async scheduled(event, env, ctx) {
-    console.log('[Scheduled] สรุปประจำวันถูกปิดการใช้งานแล้ว — ลบ Cron Trigger ใน Worker Settings ได้เลย');
+    // ใช้เวลาที่ cron ถูกตั้งให้ยิง (ไม่ใช่เวลาที่ Worker ตื่นจริง ซึ่งอาจช้าไปหลายวินาที)
+    const now = Number.isFinite(event?.scheduledTime) ? new Date(event.scheduledTime) : new Date();
+    try {
+      await runDailyRoomSummary(env, now);
+    } catch (e) {
+      console.error(`[Daily Summary] Error: ${e.message}\n${e.stack}`);
+    }
   }
 };
 
@@ -1087,7 +1378,20 @@ async function handleRequest(request, env, ctx) {
         console.error(`[Status] Cannot count recipients: ${e.message}`);
       }
 
+      // โควตาข้อความเดือนนี้ — ถาม LINE สด (ถามไม่ได้ก็ยังตอบสถานะอื่นตามปกติ)
+      const lineQuota = await getLineQuota(env);
+      // สรุปจองห้อง 06:00 น. ทำงานล่าสุดเมื่อไร — ว่าง = ยังไม่เคยทำงาน (ยังไม่ตั้ง Cron Trigger)
+      let dailySummary = null;
+      try {
+        dailySummary = await env.ROOM_BOOKINGS_KV.get(DAILY_SUMMARY_STATE_KEY, 'json');
+      } catch (e) {
+        console.error(`[Status] Cannot read daily summary state: ${e.message}`);
+      }
+
       return json({
+        lineQuota,
+        roomNotifyMode: roomNotifyMode(env),
+        dailySummary,
         lineApiToken: !!env.CHANNEL_ACCESS_TOKEN,
         channelSecretSet: !!env.CHANNEL_SECRET,   // ต้องตั้งค่า ไม่งั้น /webhook ใช้ไม่ได้
         roomKvBinding: !!env.ROOM_BOOKINGS_KV,
@@ -1727,6 +2031,17 @@ async function handleRequest(request, env, ctx) {
           return json({ success: false, error: 'ข้อความยาวเกินกำหนด' }, 413);
         }
 
+        // target = "repair" → หัวข้อ repairs, ไม่ระบุ → หัวข้อ rooms
+        // กลุ่มไหนได้รับบ้างขึ้นกับที่ติ๊กไว้ในหน้าแอดมิน (ดู sendNotification)
+        const topic = target === 'repair' ? 'repairs' : 'rooms';
+
+        // จองห้อง (ค่าเริ่มต้น ROOM_NOTIFY_MODE=daily) → ไม่ push ทันที รวมไว้ในสรุป 06:00 น.
+        // ตัดสินที่ Worker ไม่ใช่หน้าเว็บ: ถ้าลืม deploy Worker รุ่นนี้ แจ้งเตือนยังส่งทันทีแบบเดิม
+        // ไม่เงียบหายไปเฉย ๆ — และหน้าเว็บที่เปิดค้างไว้ก่อนอัปเดตก็ไม่กินโควตาอีก
+        if (topic === 'rooms' && roomNotifyMode(env) === 'daily') {
+          return json({ success: true, deferred: true, sent: 0, failed: 0, total: 0 });
+        }
+
         // แอดมินไม่ติดลิมิต (ต้องกดส่งซ้ำให้กลุ่มได้เวลาแจ้งเตือนพลาด)
         if (!isAdmin) {
           // ต่างจาก /auth/login ตรงที่ไม่มี IP แล้ว "ไม่ปฏิเสธ" แต่ให้ไปรวมถังเดียวกัน
@@ -1742,10 +2057,6 @@ async function handleRequest(request, env, ctx) {
           await env.ROOM_BOOKINGS_KV.put(notifyKey, String(notifyCount + 1), { expirationTtl: NOTIFY_WINDOW_SECONDS });
         }
 
-        // target = "repair" → หัวข้อ repairs, ไม่ระบุ → หัวข้อ rooms
-        // กลุ่มไหนได้รับบ้างขึ้นกับที่ติ๊กไว้ในหน้าแอดมิน (ดู sendNotification)
-        const topic = target === 'repair' ? 'repairs' : 'rooms';
-
         // รอผลจาก LINE จริง ๆ ก่อนตอบกลับ (เดิมใช้ ctx.waitUntil แล้วตอบ success ทันที
         // หน้าเว็บจึงขึ้นว่า "ส่งสำเร็จ" แม้ push จะล้มเหลวทุกปลายทาง เช่น token หมดอายุ
         // หรือโควตาข้อความรายเดือนเต็ม) — ปกติใช้เวลาไม่ถึงวินาที
@@ -1760,7 +2071,10 @@ async function handleRequest(request, env, ctx) {
           reactivated: result.reactivated,
           // ไม่ว่าง = ส่งเข้ากลุ่มไม่ได้ ต้องใช้ปลายทางสำรอง (มักเป็นไลน์ส่วนตัว) แทน
           fallback: result.fallback,
-          error: result.sent > 0 ? undefined : (result.errors[0] || 'ส่งแจ้งเตือนไม่สำเร็จ'),
+          quotaExceeded: result.quotaExceeded,
+          error: result.sent > 0 ? undefined
+            : result.quotaExceeded ? QUOTA_EXCEEDED_TEXT
+            : (result.errors[0] || 'ส่งแจ้งเตือนไม่สำเร็จ'),
         });
       }
 
@@ -1803,6 +2117,8 @@ async function handleRequest(request, env, ctx) {
           if (!active && membership.state === 'in') {
             reactivated = await reactivateRecipient(env, id);
           }
+          // จำนวนสมาชิก = จำนวนข้อความที่ใช้ต่อการส่งเข้ากลุ่มนี้ 1 ครั้ง
+          const memberCount = membership.state === 'in' ? await getGroupMemberCount(env, id) : null;
           return {
             id,
             type: id.startsWith('C') ? 'group' : 'user',
@@ -1811,6 +2127,7 @@ async function handleRequest(request, env, ctx) {
             name: membership.name,
             membership: membership.state,
             reactivated,
+            memberCount,
           };
         }));
         return json(recipients);

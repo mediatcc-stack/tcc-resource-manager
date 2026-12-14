@@ -12,7 +12,7 @@
  *
  *  ครอบคลุม: /status, /auth/login, /data (กันข้อมูลหาย + สำเนา), /notify (ผลจริง,
  *  retry, ลบผู้รับที่ตาย), ข้อความยาวเกินลิมิต, /webhook (ลายเซ็น), @mention, scheduled(),
- *  กู้กลุ่มที่ถูกตีว่าบอทไม่อยู่ทั้งที่ยังอยู่ (6e)
+ *  กู้กลุ่มที่ถูกตีว่าบอทไม่อยู่ทั้งที่ยังอยู่ (6e), สรุปจองห้อง 06:00 น. (8), โควตา LINE หมด (8b)
  *
  * ═══════════════════════════════════════════════════════════════════════════════
  */
@@ -30,9 +30,11 @@ const makeKV = (initial = {}) => {
 };
 
 const CHANNEL_SECRET = 'test-secret';
+// ROOM_NOTIFY_MODE: 'realtime' — เคสส่วนใหญ่ใช้ /notify ของจองห้องทดสอบการส่ง (retry, 403,
+// ปลายทางสำรอง ฯลฯ) จึงให้ส่งทันทีแบบเดิม ส่วนโหมดสรุป 06:00 น. (ค่าเริ่มต้นจริง) ทดสอบที่ [8]
 const baseEnv = () => ({
   ADMIN_PASSWORD: 'pw', API_SECRET_KEY: 'key', CHANNEL_ACCESS_TOKEN: 'tok', CHANNEL_SECRET,
-  REPAIR_GROUP_ID: 'Crepair', RECIPIENT_ID: 'Ufallback',
+  REPAIR_GROUP_ID: 'Crepair', RECIPIENT_ID: 'Ufallback', ROOM_NOTIFY_MODE: 'realtime',
   ROOM_BOOKINGS_KV: makeKV(), EQUIPMENT_BORROWINGS_KV: makeKV(), REPAIR_REQUESTS_KV: makeKV(),
 });
 const ctx = { waitUntil: p => p };
@@ -65,6 +67,9 @@ const sign = async (body) => {
   const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
   return btoa(String.fromCharCode(...new Uint8Array(mac)));
 };
+
+/** ใส่กลุ่มผู้รับลง KV ตรง ๆ ในรูปแบบเดียวกับที่ Worker บันทึก */
+const saveRecipientRaw = (env, id, state) => env.ROOM_BOOKINGS_KV.put(`recipient:${id}`, JSON.stringify(state));
 
 const recipientState = async (env, id) => {
   const raw = await env.ROOM_BOOKINGS_KV.get(`recipient:${id}`);
@@ -565,18 +570,131 @@ console.log('\n[7] @mention — เลือกคำสั่งถูกปร
   check('"@bot สวัสดี" → ตอบวิธีใช้ ไม่เงียบใส่', (await mention('@bot สวัสดีครับ')).includes('พิมพ์ @ชื่อบอท'));
 }
 
-// ── 8) scheduled() — ปิดการใช้งานแล้ว ──────────────────────────────────────
-console.log('\n[8] scheduled() — สรุปประจำวันถูกปิดแล้ว');
+// ── 8) จองห้อง = สรุปวันละครั้ง 06:00 น. / แจ้งซ่อม = ส่งทันที ─────────────────
+console.log('\n[8] สรุปการจองห้องประจำวัน 06:00 น. (ROOM_NOTIFY_MODE ค่าเริ่มต้น = daily)');
+{
+  const dailyEnv = () => ({ ...baseEnv(), ROOM_NOTIFY_MODE: undefined });
+  const pushes = () => lineCalls.filter(c => c.url.endsWith('/message/push'));
+  const summaryState = async (env) => JSON.parse(await env.ROOM_BOOKINGS_KV.get('daily_summary_state'));
+  // 23:00 UTC วันที่ 13 = 06:00 น. ไทยของวันที่ 14 (วันที่ของสรุปต้องเป็น 14 ไม่ใช่ 13)
+  const at = (iso) => ({ scheduledTime: Date.parse(iso) });
+
+  // /notify ของจองห้อง → ไม่ push ทันที (ไม่กินโควตา) แต่ตอบสำเร็จ หน้าเว็บจะได้ไม่ขึ้น error
+  const env = dailyEnv();
+  await saveRecipientRaw(env, 'Cห้อง', { topics: ['rooms'], left: null });
+  await saveRecipientRaw(env, 'Crepair', { topics: ['repairs'], left: null });
+  lineCalls = []; lineResponder = () => new Response('{}', { status: 200 });
+  const deferred = await (await worker.fetch(authed('/notify', { method: 'POST', body: JSON.stringify({ message: 'จองห้องใหม่' }) }), env, ctx)).json();
+  check('/notify จองห้อง → ไม่ส่งทันที (deferred)', deferred.success === true && deferred.deferred === true && pushes().length === 0, JSON.stringify(deferred));
+
+  lineCalls = [];
+  const repair = await (await worker.fetch(authed('/notify', { method: 'POST', body: JSON.stringify({ message: 'ซ่อมด่วน', target: 'repair' }) }), env, ctx)).json();
+  check('/notify แจ้งซ่อม → ยังส่งทันทีเหมือนเดิม', repair.sent === 1 && pushes()[0]?.body.to === 'Crepair', JSON.stringify(repair));
+
+  // ข้อมูลการจอง: รอบสรุปก่อนหน้าคือ 06:00 น. ของวันที่ 13
+  await env.ROOM_BOOKINGS_KV.put('daily_summary_state', JSON.stringify({ since: '2026-12-12T23:00:00.000Z' }));
+  const OLD = '2026-12-10T03:00:00.000Z', NEW = '2026-12-13T08:00:00.000Z';
+  await env.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify([
+    { id: 'a', roomName: 'ห้องสำเภาทอง', date: '2026-12-14', startTime: '13:00', endTime: '16:00', purpose: 'อบรม e-Office', bookerName: 'งานบริหาร', status: 'จองแล้ว', createdAt: OLD },
+    { id: 'b', roomName: 'ห้องมูลนิธิ', date: '2026-12-14', startTime: '08:00', endTime: '12:00', purpose: 'ต้อนรับคณะศึกษาดูงาน', bookerName: 'งานหลักสูตร', status: 'จองแล้ว', createdAt: NEW, roomArrangement: 'u-shape', attachmentUrl: 'https://example.com/a.pdf' },
+    { id: 'c', roomName: 'ห้องยกเลิก', date: '2026-12-14', startTime: '09:00', endTime: '10:00', purpose: 'ยกเลิกแล้ว', bookerName: 'x', status: 'ยกเลิก', createdAt: NEW },
+    { id: 'd1', groupId: 'g1', roomName: 'ห้อง A', date: '2026-12-16', startTime: '09:00', endTime: '12:00', purpose: 'ประชุมหลายวัน', bookerName: 'ครูบี', status: 'จองแล้ว', createdAt: NEW },
+    { id: 'd2', groupId: 'g1', roomName: 'ห้อง B', date: '2026-12-17', startTime: '09:00', endTime: '12:00', purpose: 'ประชุมหลายวัน', bookerName: 'ครูบี', status: 'จองแล้ว', createdAt: NEW },
+    { id: 'e', roomName: 'ห้องเก่า', date: '2026-12-20', startTime: '09:00', endTime: '12:00', purpose: 'จองไว้นานแล้ว', bookerName: 'ครูซี', status: 'จองแล้ว', createdAt: OLD },
+    { id: 'f', roomName: 'ห้องเมื่อวาน', date: '2026-12-13', startTime: '09:00', endTime: '12:00', purpose: 'ผ่านไปแล้ว', bookerName: 'ครูดี', status: 'จองแล้ว', createdAt: NEW },
+  ]));
+
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-13T23:00:00Z'), env, ctx);
+  const sent = pushes();
+  const text = sent[0]?.body.messages.map(m => m.text).join('\n') || '';
+  check('cron 06:00 → ส่ง 1 ครั้ง เฉพาะกลุ่มที่รับจองห้อง', sent.length === 1 && sent[0].body.to === 'Cห้อง', JSON.stringify(sent.map(c => c.body.to)));
+  check('สรุปเป็นของวันที่ตามเวลาไทย (14 ธ.ค.) ไม่ใช่วันที่ UTC', text.includes('14 ธันวาคม'), text.split('\n').slice(0, 3).join(' / '));
+  check('ส่วน "วันนี้" มี 2 รายการ เรียงตามเวลา', text.includes('วันนี้ — 2 รายการ') && text.indexOf('ห้องมูลนิธิ') < text.indexOf('ห้องสำเภาทอง'), text);
+  check('รายการที่เพิ่งจองมีป้าย 🆕', text.includes('08:00–12:00 น. 🆕') && !text.includes('13:00–16:00 น. 🆕'));
+  check('มีจัดโต๊ะและเอกสารแนบ', text.includes('🪑 จัดโต๊ะรูปแบบตัวยู U') && text.includes('📎 เอกสารแนบ: https://example.com/a.pdf'));
+  check('ไม่รวมรายการที่ยกเลิก / ของเมื่อวาน', !text.includes('ห้องยกเลิก') && !text.includes('ห้องเมื่อวาน'));
+  check('จองใหม่ล่วงหน้า: จองหลายวันรวมเป็นรายการเดียว', text.includes('จองใหม่ล่วงหน้า — 1 รายการ') && text.includes('(2 วัน)') && text.includes('ห้อง A, ห้อง B'), text);
+  check('การจองล่วงหน้าที่เคยสรุปไปแล้วไม่ขึ้นซ้ำ', !text.includes('ห้องเก่า'));
+  const st1 = await summaryState(env);
+  check('บันทึกว่าส่งแล้ว + เลื่อนจุดตัด "จองใหม่"', st1.lastDoneDate === '2026-12-14' && st1.since === '2026-12-13T23:00:00.000Z' && st1.lastResult.sent === 1, JSON.stringify(st1));
+
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-13T23:00:30Z'), env, ctx);
+  await worker.scheduled(at('2026-12-14T01:00:00Z'), env, ctx);   // trigger เก่า 08:00 น. ที่อาจค้างอยู่
+  check('cron ยิงซ้ำในวันเดียวกัน → ไม่ส่งซ้ำ', pushes().length === 0, `calls=${pushes().length}`);
+
+  // วันถัดไป: ไม่มีการจองวันนั้น และไม่มีจองใหม่ → ไม่ส่ง (ไม่เปลืองโควตา)
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-14T23:00:00Z'), env, ctx);
+  const st2 = await summaryState(env);
+  check('ไม่มีอะไรต้องแจ้ง → ไม่ส่ง แต่บันทึกว่าทำงานแล้ว', pushes().length === 0 && st2.lastDoneDate === '2026-12-15' && st2.lastResult.skipped === 'empty', JSON.stringify(st2));
+
+  // ROOM_NOTIFY_MODE=realtime → ไม่สรุป (แจ้งทันทีอยู่แล้ว)
+  const rtEnv = baseEnv();
+  await saveRecipientRaw(rtEnv, 'Cห้อง', { topics: ['rooms'], left: null });
+  await rtEnv.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify([{ id: 'x', roomName: 'ห้อง 1', date: '2026-12-14', startTime: '09:00', endTime: '12:00', purpose: 'p', bookerName: 'b', status: 'จองแล้ว', createdAt: NEW }]));
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-13T23:00:00Z'), rtEnv, ctx);
+  check('โหมด realtime → cron ไม่ส่งสรุป', pushes().length === 0);
+
+  // โควตาหมดทุกปลายทาง → ไม่ถือว่าเสร็จ trigger ถัดไปลองใหม่ได้ และจองใหม่ไม่หล่นหาย
+  const qEnv = dailyEnv();
+  await saveRecipientRaw(qEnv, 'Cห้อง', { topics: ['rooms'], left: null });
+  await qEnv.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify([{ id: 'x', roomName: 'ห้อง 1', date: '2026-12-14', startTime: '09:00', endTime: '12:00', purpose: 'p', bookerName: 'b', status: 'จองแล้ว', createdAt: NEW }]));
+  lineCalls = []; lineResponder = () => new Response('{"message":"You have reached your monthly limit."}', { status: 429 });
+  await worker.scheduled(at('2026-12-13T23:00:00Z'), qEnv, ctx);
+  const qst = await summaryState(qEnv);
+  check('โควตาหมด → ยังไม่ถือว่าส่งแล้ว (ไม่ตั้ง lastDoneDate)', !qst.lastDoneDate && !qst.since && String(qst.lastResult.error).includes('โควตา'), JSON.stringify(qst));
+  lineResponder = () => new Response('{}', { status: 200 });
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-14T01:00:00Z'), qEnv, ctx);
+  check('trigger ถัดไปในวันเดียวกันลองส่งใหม่ได้', pushes().length === 1 && pushes()[0].body.to === 'Cห้อง');
+}
+
+// ── 8b) โควตาข้อความ LINE หมด + แสดงโควตา/จำนวนสมาชิกในหน้าแอดมิน ─────────────
+console.log('\n[8b] โควตาข้อความ LINE รายเดือน');
 {
   const env = baseEnv();
-  await env.ROOM_BOOKINGS_KV.put('recipient:Cg1', '1');
-  const thaiToday = new Date(Date.now() + 7 * 3600e3).toISOString().split('T')[0];
-  await env.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify([
-    { roomName: 'ห้อง 1', date: thaiToday, startTime: '09:00', endTime: '12:00', purpose: 'ประชุมครู', bookerName: 'ครูเอ', status: 'จองแล้ว' },
-  ]));
-  lineCalls = []; lineResponder = () => new Response('{}', { status: 200 });
-  await worker.scheduled({}, env, ctx);
-  check('cron ที่ค้างอยู่ยิงมาก็ไม่ส่งอะไรเข้ากลุ่ม', lineCalls.length === 0, `calls=${lineCalls.length}`);
+  await saveRecipientRaw(env, 'Cใหญ่', { topics: ['rooms'], left: null });
+  lineCalls = [];
+  // กลุ่มใหญ่กว่าโควตาที่เหลือ → LINE ปฏิเสธ แต่ไลน์ส่วนตัว (1 ข้อความ) ยังผ่าน — อาการของวันที่ 9–10 ธ.ค.
+  lineResponder = (url) => url.endsWith('/message/push') && lineCalls.at(-1)?.body?.to === 'Cใหญ่'
+    ? new Response('{"message":"You have reached your monthly limit."}', { status: 429 })
+    : new Response('{}', { status: 200 });
+  const body = await (await worker.fetch(authed('/notify', { method: 'POST', body: JSON.stringify({ message: 'จองห้องใหม่' }) }), env, ctx)).json();
+  const groupPushes = lineCalls.filter(c => c.url.endsWith('/message/push') && c.body.to === 'Cใหญ่');
+  const fallback = lineCalls.find(c => c.url.endsWith('/message/push') && c.body.to === 'Ufallback');
+  check('โควตารายเดือนหมด → ไม่ลองซ้ำ (ยิงเข้ากลุ่มครั้งเดียว)', groupPushes.length === 1, `calls=${groupPushes.length}`);
+  check('โควตาหมด → ไม่ตัดกลุ่มออก (บอทยังอยู่ในกลุ่ม)', body.removed.length === 0 && !(await recipientState(env, 'Cใหญ่')).left);
+  check('ปลายทางสำรองบอกว่า "โควตาหมด" ไม่ใช่ให้ไปพิมพ์เปิดแจ้งเตือน',
+    body.fallback?.reason === 'quota' && fallback?.body.messages[0].text.includes('โควตา') && !fallback?.body.messages[0].text.includes('เปิดแจ้งเตือน'),
+    fallback?.body.messages[0].text.split('\n').slice(0, 2).join(' / '));
+
+  lineCalls = []; lineResponder = () => new Response('{"message":"You have reached your monthly limit."}', { status: 429 });
+  const allFail = await (await worker.fetch(authed('/notify', { method: 'POST', body: JSON.stringify({ message: 'ซ่อม', target: 'repair' }) }), env, ctx)).json();
+  check('ส่งไม่ถึงใครเพราะโควตา → หน้าเว็บได้เหตุผลที่ตรง', allFail.success === false && allFail.quotaExceeded === true && allFail.error.includes('โควตาข้อความ LINE เดือนนี้หมด'), allFail.error);
+
+  // /status คืนโควตาเดือนนี้ / /recipients คืนจำนวนสมาชิกแต่ละกลุ่ม
+  lineResponder = (url) => {
+    if (url.endsWith('/message/quota')) return new Response(JSON.stringify({ type: 'limited', value: 300 }), { status: 200 });
+    if (url.endsWith('/message/quota/consumption')) return new Response(JSON.stringify({ totalUsage: 298 }), { status: 200 });
+    if (url.endsWith('/members/count')) return new Response(JSON.stringify({ count: 25 }), { status: 200 });
+    return new Response(JSON.stringify({ groupName: 'กลุ่มจองห้อง' }), { status: 200 });
+  };
+  const status = await getStatus(env);
+  check('/status คืนโควตา ใช้ไป/ทั้งหมด/เหลือ', status.lineQuota?.limit === 300 && status.lineQuota.used === 298 && status.lineQuota.remaining === 2, JSON.stringify(status.lineQuota));
+  check('/status คืนโหมดแจ้งเตือนจองห้อง', status.roomNotifyMode === 'realtime');
+  const listed = await (await worker.fetch(await asAdmin(env, '/recipients'), env, ctx)).json();
+  check('/recipients คืนจำนวนสมาชิกในกลุ่ม', listed.find(r => r.id === 'Cใหญ่')?.memberCount === 25, JSON.stringify(listed));
+
+  lineResponder = (url) => url.endsWith('/message/quota')
+    ? new Response(JSON.stringify({ type: 'none' }), { status: 200 })
+    : new Response(JSON.stringify({ totalUsage: 1200 }), { status: 200 });
+  check('แพ็กเกจไม่จำกัด → unlimited: true', (await getStatus(env)).lineQuota?.unlimited === true);
+  lineResponder = () => new Response('{}', { status: 401 });
+  check('ถามโควตาไม่ได้ → /status ยังตอบปกติ พร้อม error', (await getStatus(env)).lineQuota?.error === 'HTTP 401');
+  lineResponder = () => new Response('{}', { status: 200 });
 }
 
 // ── 9) migrate ผู้รับแบบเก่า ────────────────────────────────────────────────
