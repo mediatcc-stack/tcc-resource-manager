@@ -136,8 +136,8 @@ const dailySummaryCheck = (status: WorkerStatus): StatusCheck => {
     return { label, isOk: false, okText: '', failText: `รอบล่าสุดส่งไม่สำเร็จ: ${result.error}` };
   }
   const detail = result?.skipped === 'empty'
-    ? 'ไม่มีการจอง จึงไม่ได้ส่ง'
-    : `วันนี้ ${result?.todayCount ?? 0} · จองใหม่ ${result?.newCount ?? 0} รายการ${result?.fallback ? ' (ส่งไปปลายทางสำรอง)' : ''}`;
+    ? 'ไม่มีการจองที่จะถึง จึงไม่ได้ส่ง'
+    : `วันนี้ ${result?.todayCount ?? 0} · ที่จะถึง ${result?.upcomingCount ?? 0} · ใหม่ ${result?.newCount ?? 0} รายการ${result?.fallback ? ' (ส่งไปปลายทางสำรอง)' : ''}`;
   return { label, isOk: true, okText: `${formatThaiDateTime(state.lastRunAt)} — ${detail}`, failText: '' };
 };
 

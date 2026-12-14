@@ -28,11 +28,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Booking } from '../../types';
 import Button from '../shared/Button';
-import { ROOMS, safeHref } from '../../constants';
+import { ROOMS, safeHref, formatSubmittedAt } from '../../constants';
 import Modal from '../shared/Modal';
 import {
   Target, Users, Monitor, Package, Paperclip, Building2, Calendar, ClipboardList,
-  SlidersHorizontal, ChevronDown, Search, Clock, CheckCircle2, X,
+  SlidersHorizontal, ChevronDown, Search, Clock, CheckCircle2, X, Send,
 } from 'lucide-react';
 
 interface MyBookingsPageProps {
@@ -233,6 +233,8 @@ const BookingCard: React.FC<{
     ? booking.dateRange
     : formatRelativeDate(timing.date || booking.date, todayStr);
 
+  const submittedAt = formatSubmittedAt(booking.createdAt);
+
   const roomTitle = groupDetails && groupDetails.roomNames.length > 1
     ? `${groupDetails.roomNames[0]} และอีก ${groupDetails.roomCount - 1} ห้อง`
     : booking.roomName;
@@ -279,6 +281,13 @@ const BookingCard: React.FC<{
                       <span>{formattedDate} | {booking.isMultiDay ? `${booking.startTime} - ${booking.endTime}` : `${timing.startTime || booking.startTime} - ${timing.endTime || booking.endTime}`} น.</span>
                     </div>
                     <p className="text-xs text-on-surface-variant line-clamp-2 break-words">{booking.purpose}</p>
+                    {/* เวลาที่ผู้จองกดส่งคำขอ — ดูได้ว่าจองล่วงหน้ามานานแค่ไหน / จองกระชั้นชิดหรือเปล่า */}
+                    {submittedAt && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-outline font-medium">
+                        <Send className="w-3.5 h-3.5 shrink-0" />
+                        <span>ส่งคำขอ {submittedAt}</span>
+                      </div>
+                    )}
                     {/* จอแคบ: ชื่อผู้จองขึ้นบรรทัดของตัวเองเต็มความกว้าง จะได้ไม่ถูกตัดจนอ่านไม่ออก */}
                     <div className="sm:hidden flex items-center gap-1.5 text-xs font-semibold text-on-surface bg-surface-container px-2.5 py-1 rounded-lg w-fit max-w-full">
                       <UserIcon />
