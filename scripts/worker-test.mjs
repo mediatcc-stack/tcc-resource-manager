@@ -610,12 +610,13 @@ console.log('\n[8] สรุปการจองห้องประจำว�
   const text = sent[0]?.body.messages.map(m => m.text).join('\n') || '';
   check('cron 06:00 → ส่ง 1 ครั้ง เฉพาะกลุ่มที่รับจองห้อง', sent.length === 1 && sent[0].body.to === 'Cห้อง', JSON.stringify(sent.map(c => c.body.to)));
   check('สรุปเป็นของวันที่ตามเวลาไทย (14 ธ.ค.) ไม่ใช่วันที่ UTC', text.includes('14 ธันวาคม'), text.split('\n').slice(0, 3).join(' / '));
-  check('ส่วน "วันนี้" มี 2 รายการ เรียงตามเวลา', text.includes('วันนี้ — 2 รายการ') && text.indexOf('ห้องมูลนิธิ') < text.indexOf('ห้องสำเภาทอง'), text);
-  check('รายการที่เพิ่งจองมีป้าย 🆕', text.includes('08:00–12:00 น. 🆕') && !text.includes('13:00–16:00 น. 🆕'));
-  check('มีจัดโต๊ะและเอกสารแนบ', text.includes('🪑 จัดโต๊ะรูปแบบตัวยู U') && text.includes('📎 เอกสารแนบ: https://example.com/a.pdf'));
+  check('หัวข้อ "วันนี้" มี 2 รายการ เรียงตามเวลา', text.includes('📅 วันนี้ · จ. 14 ธ.ค. — 2 รายการ') && text.indexOf('ห้องมูลนิธิ') < text.indexOf('ห้องสำเภาทอง'), text);
+  check('รายการที่เพิ่งจองมีป้าย 🆕', text.includes('08:00–12:00 น. ห้องมูลนิธิ 🆕') && text.includes('13:00–16:00 น. ห้องสำเภาทอง\n'));
+  check('มีจัดโต๊ะและเอกสารแนบ', text.includes('🪑 จัดโต๊ะรูปแบบตัวยู U') && text.includes('📎 https://example.com/a.pdf'));
   check('ไม่รวมรายการที่ยกเลิก / ของเมื่อวาน', !text.includes('ห้องยกเลิก') && !text.includes('ห้องเมื่อวาน'));
-  check('จองใหม่ล่วงหน้า: จองหลายวันรวมเป็นรายการเดียว', text.includes('จองใหม่ล่วงหน้า — 1 รายการ') && text.includes('(2 วัน)') && text.includes('ห้อง A, ห้อง B'), text);
-  check('การจองล่วงหน้าที่เคยสรุปไปแล้วไม่ขึ้นซ้ำ', !text.includes('ห้องเก่า'));
+  check('แสดงการจองที่จะถึงทั้งหมด แยกหัวข้อตามวัน (รวมที่จองไว้นานแล้ว)',
+    text.includes('📅 พ. 16 ธ.ค. — 1 รายการ') && text.includes('📅 พฤ. 17 ธ.ค. — 1 รายการ') && text.includes('📅 อา. 20 ธ.ค. — 1 รายการ') && text.includes('ห้องเก่า\n'), text);
+  check('หัวสรุปบอกจำนวนทั้งหมดและจำนวนรายการใหม่', text.includes('ที่จะถึงทั้งหมด 5 รายการ (ใหม่ 🆕 3)'), text.split('\n')[2]);
   const st1 = await summaryState(env);
   check('บันทึกว่าส่งแล้ว + เลื่อนจุดตัด "จองใหม่"', st1.lastDoneDate === '2026-12-14' && st1.since === '2026-12-13T23:00:00.000Z' && st1.lastResult.sent === 1, JSON.stringify(st1));
 
@@ -624,11 +625,39 @@ console.log('\n[8] สรุปการจองห้องประจำว�
   await worker.scheduled(at('2026-12-14T01:00:00Z'), env, ctx);   // trigger เก่า 08:00 น. ที่อาจค้างอยู่
   check('cron ยิงซ้ำในวันเดียวกัน → ไม่ส่งซ้ำ', pushes().length === 0, `calls=${pushes().length}`);
 
-  // วันถัดไป: ไม่มีการจองวันนั้น และไม่มีจองใหม่ → ไม่ส่ง (ไม่เปลืองโควตา)
+  // วันถัดไป: ยังส่งภาพรวมที่จะถึงทุกวัน แต่ไม่มีป้าย 🆕 แล้ว (สรุปไปแล้วเมื่อวาน)
   lineCalls = [];
   await worker.scheduled(at('2026-12-14T23:00:00Z'), env, ctx);
-  const st2 = await summaryState(env);
-  check('ไม่มีอะไรต้องแจ้ง → ไม่ส่ง แต่บันทึกว่าทำงานแล้ว', pushes().length === 0 && st2.lastDoneDate === '2026-12-15' && st2.lastResult.skipped === 'empty', JSON.stringify(st2));
+  const text2 = pushes()[0]?.body.messages.map(m => m.text).join('\n') || '';
+  check('วันถัดไป: วันนี้ไม่มีจอง → บอกว่าไม่มีการจอง', text2.includes('📅 วันนี้ · อ. 15 ธ.ค.\nไม่มีการจอง'), text2);
+  check('วันถัดไป: ใช้คำว่า "พรุ่งนี้" กับวันที่ 16', text2.includes('📅 พรุ่งนี้ · พ. 16 ธ.ค. — 1 รายการ'), text2);
+  check('วันถัดไป: รายการที่สรุปไปแล้วไม่มีป้าย 🆕', !text2.includes('🆕') && text2.includes('ที่จะถึงทั้งหมด 3 รายการ\n'), text2.split('\n')[2]);
+
+  // ไม่มีการจองที่จะถึงเลย → ไม่ส่ง (ไม่เปลืองโควตา)
+  const emptyEnv = dailyEnv();
+  await saveRecipientRaw(emptyEnv, 'Cห้อง', { topics: ['rooms'], left: null });
+  await emptyEnv.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify([
+    { id: 'p', roomName: 'ห้องเมื่อวาน', date: '2026-12-13', startTime: '09:00', endTime: '12:00', purpose: 'p', bookerName: 'b', status: 'จองแล้ว', createdAt: NEW },
+    { id: 'q', roomName: 'ห้องยกเลิก', date: '2026-12-16', startTime: '09:00', endTime: '12:00', purpose: 'p', bookerName: 'b', status: 'ยกเลิก', createdAt: NEW },
+  ]));
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-13T23:00:00Z'), emptyEnv, ctx);
+  const st2 = await summaryState(emptyEnv);
+  check('ไม่มีการจองที่จะถึง → ไม่ส่ง แต่บันทึกว่าทำงานแล้ว', pushes().length === 0 && st2.lastDoneDate === '2026-12-14' && st2.lastResult.skipped === 'empty', JSON.stringify(st2));
+
+  // การจองเยอะมาก → แสดง 50 รายการแรก ที่เหลือบอกจำนวน (หัวข้อวันยังนับครบ)
+  const bigEnv = dailyEnv();
+  await saveRecipientRaw(bigEnv, 'Cห้อง', { topics: ['rooms'], left: null });
+  await bigEnv.ROOM_BOOKINGS_KV.put('rooms_data', JSON.stringify(Array.from({ length: 60 }, (_, i) => ({
+    id: `m${i}`, roomName: `ห้อง ${i}`, date: '2026-12-14', startTime: `${String(7 + Math.floor(i / 6)).padStart(2, '0')}:${String((i % 6) * 10).padStart(2, '0')}`,
+    endTime: '18:00', purpose: 'ประชุม', bookerName: 'b', status: 'จองแล้ว', createdAt: OLD,
+  }))));
+  lineCalls = [];
+  await worker.scheduled(at('2026-12-13T23:00:00Z'), bigEnv, ctx);
+  const bigText = pushes()[0]?.body.messages.map(m => m.text).join('\n') || '';
+  check('เกิน 50 รายการ → แสดง 50 + บอกว่าเหลืออีก 10', (bigText.match(/^• /gm) || []).length === 50 && bigText.includes('…และอีก 10 รายการ'), `items=${(bigText.match(/^• /gm) || []).length}`);
+  check('หัวข้อวันนับจำนวนจริงทั้งหมด (60)', bigText.includes('— 60 รายการ'));
+  check('ข้อความยาวถูกแบ่งเป็นหลายบับเบิล ไม่เกินลิมิต LINE', pushes()[0]?.body.messages.every(m => m.text.length <= 5000) && pushes()[0]?.body.messages.length <= 5);
 
   // ROOM_NOTIFY_MODE=realtime → ไม่สรุป (แจ้งทันทีอยู่แล้ว)
   const rtEnv = baseEnv();

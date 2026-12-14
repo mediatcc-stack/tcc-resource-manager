@@ -135,6 +135,9 @@ export interface DailySummaryState {
     lastResult?: {
         date?: string;
         todayCount?: number;
+        /** จำนวนการจองที่จะถึงทั้งหมด (ตั้งแต่วันนี้) ที่อยู่ในสรุป */
+        upcomingCount?: number;
+        /** จำนวนรายการที่จองเข้ามาหลังสรุปรอบก่อน (🆕) */
         newCount?: number;
         sent?: number;
         total?: number;

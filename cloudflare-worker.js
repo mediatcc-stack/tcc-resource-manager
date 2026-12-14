@@ -221,13 +221,16 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *  🛠️  แก้ไขล่าสุด
  * ═══════════════════════════════════════════════════════════════════════════════
+ *  v3.3 (2026-12-14) — สรุปเช้าแสดงการจองที่จะถึง "ทั้งหมด" แยกหัวข้อตามวัน
+ *                       (วันนี้ / พรุ่งนี้ / พ. 16 ธ.ค. ...) แทนแค่วันนี้ + จองใหม่
+ *                       🆕 = จองเข้ามาหลังสรุปรอบก่อน, แสดงสูงสุด 50 รายการ
  *  v3.2 (2026-12-14) — ประหยัดโควตาข้อความ LINE
  *                       ต้นเหตุ: LINE นับ push ตามจำนวนสมาชิกในกลุ่ม ไม่ใช่ตามจำนวนครั้ง
  *                       โควตาฟรี 300 ข้อความหมดตั้งแต่ต้นเดือน (กลุ่มจองห้อง ~25 คน)
  *                       พอโควตาเหลือน้อยกว่าจำนวนสมาชิก LINE ตอบ 429 "monthly limit"
  *                       ระบบเลยส่งไปไลน์ส่วนตัวแทน พร้อมข้อความเตือนว่า "บอทไม่อยู่ในกลุ่ม" ซึ่งผิด
  *                       • แจ้งเตือนจองห้องไม่ส่งทันทีแล้ว — รวมเป็นสรุปวันละครั้ง 06:00 น.
- *                         (การจองวันนี้ทั้งหมด + จองใหม่ล่วงหน้าตั้งแต่สรุปรอบก่อน)
+ *                         (การจองที่จะถึงทั้งหมด แยกตามวัน — 🆕 = จองเข้ามาหลังสรุปรอบก่อน)
  *                         ส่งเฉพาะกลุ่มที่ติ๊ก "จองห้องประชุม" ไม่มีอะไรต้องแจ้งก็ไม่ส่ง
  *                         ต้องตั้ง Cron Trigger "0 23 * * *" / ย้อนกลับได้ด้วย ROOM_NOTIFY_MODE=realtime
  *                       • แจ้งซ่อมยังส่งทันทีเหมือนเดิม
@@ -454,8 +457,8 @@ const LEGACY_MIGRATED_KEY = 'recipient_ids_migrated';
  *   lastRunAt / lastSentAt / lastResult = ให้หน้าแอดมินเห็นว่า cron ทำงานอยู่จริง
  */
 const DAILY_SUMMARY_STATE_KEY = 'daily_summary_state';
-/** สรุปเช้าแสดงรายการ "จองใหม่" ได้สูงสุดเท่านี้ ที่เหลือบอกจำนวนแล้วให้ไปดูในเว็บ */
-const DAILY_SUMMARY_MAX_NEW = 30;
+/** สรุปเช้าแสดงการจองที่จะถึงได้สูงสุดเท่านี้ ที่เหลือบอกจำนวนแล้วให้ไปดูในเว็บ */
+const DAILY_SUMMARY_MAX_ITEMS = 50;
 /** ข้อความเมื่อโควตาข้อความรายเดือนของ LINE หมด (ใช้ทั้งในหน้าเว็บและในไลน์) */
 const QUOTA_EXCEEDED_TEXT = 'โควตาข้อความ LINE เดือนนี้หมดแล้ว (เริ่มนับใหม่วันที่ 1 ของเดือน)';
 
@@ -1085,86 +1088,81 @@ async function getGroupMemberCount(env, id) {
 //  เข้ากลุ่ม 25 คน วันละ 3 การจอง = 75 ข้อความ โควตาฟรี 300 ข้อความหมดในไม่กี่วัน
 //  จึงรวมเป็นสรุปเช้าวันละ 1 ครั้งแทน (แจ้งซ่อมยังส่งทันทีเหมือนเดิม)
 //
-//  สรุปมี 2 ส่วน
-//    1. การจองของ "วันนี้" ทั้งหมด (เรียงตามเวลา) — 🆕 = เพิ่งจองหลังสรุปรอบก่อน
-//    2. "จองใหม่ล่วงหน้า" — การจองของวันถัด ๆ ไปที่เพิ่งเข้ามาหลังสรุปรอบก่อน
-//       จะได้เตรียมห้องได้ทัน ไม่ต้องรอถึงเช้าวันนั้น (จองหลายห้อง/หลายวันรวมเป็นรายการเดียว)
-//  ไม่มีทั้งสองส่วน → ไม่ส่ง (ไม่เปลืองโควตา)
+//  สรุป = การจองทั้งหมดที่จะถึง (ตั้งแต่วันนี้เป็นต้นไป) แยกหัวข้อตามวัน เรียงตามเวลา
+//    🆕 = เพิ่งจองเข้ามาหลังสรุปรอบก่อน — เห็นได้ทันทีว่ารายการไหนเป็นของใหม่
+//    แสดงได้สูงสุด DAILY_SUMMARY_MAX_ITEMS รายการ ที่เหลือบอกจำนวนแล้วให้ไปดูในเว็บ
+//  ไม่มีการจองที่จะถึงเลย → ไม่ส่ง (ไม่เปลืองโควตา)
+//  ⚠️ ข้อความยาวแค่ไหนก็กินโควตาเท่าเดิม (นับต่อคนต่อครั้ง ไม่ได้นับตามความยาว)
 // ─────────────────────────────────────────────────────────────────────────────
 
+const THAI_WEEKDAYS_SHORT = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+
+/** หัวข้อของแต่ละวันในสรุป เช่น "วันนี้ · จ. 14 ธ.ค.", "พรุ่งนี้ · อ. 15 ธ.ค.", "พ. 16 ธ.ค." */
+function summaryDayLabel(iso, todayISO) {
+  // ไม่พึ่ง weekday ของ Intl — แต่ละ runtime ย่อชื่อวันไม่เหมือนกัน ("พ." / "พุธ")
+  const weekday = THAI_WEEKDAYS_SHORT[new Date(`${iso}T00:00:00Z`).getUTCDay()];
+  const sameYear = iso.slice(0, 4) === todayISO.slice(0, 4);
+  const dayMonth = thaiDateLabel(iso, sameYear
+    ? { day: 'numeric', month: 'short' }
+    : { day: 'numeric', month: 'short', year: '2-digit' });
+  const tomorrowISO = bangkokDateISO(new Date(Date.parse(`${todayISO}T00:00:00+07:00`) + 24 * 60 * 60 * 1000));
+  const base = `${weekday} ${dayMonth}`;
+  if (iso === todayISO) return `วันนี้ · ${base}`;
+  if (iso === tomorrowISO) return `พรุ่งนี้ · ${base}`;
+  return base;
+}
+
 /**
- * สร้างข้อความสรุป — คืน null ถ้าไม่มีอะไรต้องแจ้ง
+ * สร้างข้อความสรุป — คืน null ถ้าไม่มีการจองที่จะถึงเลย
  * @param {Array} bookings ข้อมูลจาก rooms_data
  * @param {{ todayISO: string, sinceMs: number }} opts sinceMs = การจองที่สร้างหลังเวลานี้นับเป็น "ใหม่"
  */
 function buildDailyRoomSummary(bookings, { todayISO, sinceMs }) {
-  const active = (Array.isArray(bookings) ? bookings : [])
-    .filter(b => b && b.status === 'จองแล้ว' && typeof b.date === 'string');
   const isNew = (b) => {
     const created = Date.parse(b.createdAt);
     return Number.isFinite(created) && created > sinceMs;
   };
-  const byTime = (a, b) => String(a.startTime || '').localeCompare(String(b.startTime || ''));
+  const upcoming = (Array.isArray(bookings) ? bookings : [])
+    .filter(b => b && b.status === 'จองแล้ว' && typeof b.date === 'string' && b.date >= todayISO)
+    .sort((a, b) => a.date.localeCompare(b.date)
+      || String(a.startTime || '').localeCompare(String(b.startTime || ''))
+      || String(a.roomName || '').localeCompare(String(b.roomName || '')));
 
-  const today = active.filter(b => b.date === todayISO).sort(byTime);
+  if (upcoming.length === 0) return null;
 
-  // จองใหม่ของวันถัด ๆ ไป — การจองชุดเดียวกัน (groupId เดียวกัน) รวมเป็นรายการเดียว
-  const groups = new Map();
-  for (const b of active.filter(b => b.date > todayISO && isNew(b))) {
-    const key = b.groupId || b.id;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(b);
-  }
-  const upcoming = [...groups.values()]
-    .map(items => items.sort((a, b) => a.date.localeCompare(b.date) || byTime(a, b)))
-    .sort((a, b) => a[0].date.localeCompare(b[0].date) || byTime(a[0], b[0]));
-
-  if (today.length === 0 && upcoming.length === 0) return null;
-
-  const detailLines = (b) => {
-    const lines = [`📝 ${b.purpose || '-'}`, `👤 ${b.bookerName || '-'}`];
-    const arrangement = roomArrangementLabel(b.roomArrangement);
-    if (arrangement) lines.push(`🪑 ${arrangement}`);
-    const attachment = sanitizeUrl(b.attachmentUrl);
-    if (attachment) lines.push(`📎 เอกสารแนบ: ${attachment}`);
-    return lines;
-  };
+  // นับต่อวันจากรายการทั้งหมด (ไม่ใช่เฉพาะที่แสดง) — หัวข้อวันสุดท้ายจะได้ไม่บอกจำนวนผิด
+  const countByDate = new Map();
+  for (const b of upcoming) countByDate.set(b.date, (countByDate.get(b.date) || 0) + 1);
+  const todayCount = countByDate.get(todayISO) || 0;
+  const newCount = upcoming.filter(isNew).length;
 
   const parts = [
-    `📊 สรุปการจองห้องประชุม`,
+    '📊 สรุปการจองห้องประชุม',
     thaiDateLabel(todayISO, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+    `ที่จะถึงทั้งหมด ${upcoming.length} รายการ${newCount > 0 ? ` (ใหม่ 🆕 ${newCount})` : ''}`,
     '══════════════',
   ];
+  if (todayCount === 0) parts.push('', `📅 ${summaryDayLabel(todayISO, todayISO)}`, 'ไม่มีการจอง');
 
-  if (today.length === 0) {
-    parts.push('📅 วันนี้ — ไม่มีการจอง');
-  } else {
-    parts.push(`📅 วันนี้ — ${today.length} รายการ`);
-    today.forEach((b, i) => {
-      parts.push('', `🕐 ${b.startTime}–${b.endTime} น.${isNew(b) ? ' 🆕' : ''}`, `🏢 ${b.roomName}`, ...detailLines(b));
-      if (i < today.length - 1) parts.push('━━━━━━');
-    });
-  }
-
-  if (upcoming.length > 0) {
-    parts.push('', '══════════════', `🆕 จองใหม่ล่วงหน้า — ${upcoming.length} รายการ`);
-    const shown = upcoming.slice(0, DAILY_SUMMARY_MAX_NEW);
-    shown.forEach((items, i) => {
-      const first = items[0];
-      const dates = [...new Set(items.map(b => b.date))];
-      const dateText = dates.length === 1
-        ? thaiDateLabel(dates[0])
-        : `${thaiDateLabel(dates[0])} – ${thaiDateLabel(dates[dates.length - 1])} (${dates.length} วัน)`;
-      const rooms = [...new Set(items.map(b => b.roomName))].join(', ');
-      parts.push('', `📅 ${dateText} | ${first.startTime}–${first.endTime} น.`, `🏢 ${rooms}`, ...detailLines(first));
-      if (i < shown.length - 1) parts.push('━━━━━━');
-    });
-    if (upcoming.length > shown.length) {
-      parts.push('', `…และอีก ${upcoming.length - shown.length} รายการ ดูได้ที่แท็บ "ตารางการจอง" ในเว็บ`);
+  const shown = upcoming.slice(0, DAILY_SUMMARY_MAX_ITEMS);
+  let currentDate = null;
+  for (const b of shown) {
+    if (b.date !== currentDate) {
+      currentDate = b.date;
+      parts.push('', `📅 ${summaryDayLabel(b.date, todayISO)} — ${countByDate.get(b.date)} รายการ`);
     }
+    parts.push(`• ${b.startTime}–${b.endTime} น. ${b.roomName}${isNew(b) ? ' 🆕' : ''}`);
+    parts.push(`   📝 ${b.purpose || '-'}`, `   👤 ${b.bookerName || '-'}`);
+    const arrangement = roomArrangementLabel(b.roomArrangement);
+    if (arrangement) parts.push(`   🪑 ${arrangement}`);
+    const attachment = sanitizeUrl(b.attachmentUrl);
+    if (attachment) parts.push(`   📎 ${attachment}`);
+  }
+  if (upcoming.length > shown.length) {
+    parts.push('', `…และอีก ${upcoming.length - shown.length} รายการ ดูได้ที่แท็บ "ตารางการจอง" ในเว็บ`);
   }
 
-  return { text: parts.join('\n'), todayCount: today.length, newCount: upcoming.length };
+  return { text: parts.join('\n'), todayCount, upcomingCount: upcoming.length, newCount };
 }
 
 /**
@@ -1196,8 +1194,8 @@ async function runDailyRoomSummary(env, now = new Date()) {
   const summary = buildDailyRoomSummary(bookings, { todayISO, sinceMs });
 
   if (!summary) {
-    console.log(`[Daily Summary] ${todayISO} — ไม่มีการจองวันนี้และไม่มีจองใหม่ ไม่ส่ง`);
-    await save({ since: now.toISOString(), lastDoneDate: todayISO, lastResult: { date: todayISO, todayCount: 0, newCount: 0, skipped: 'empty' } });
+    console.log(`[Daily Summary] ${todayISO} — ไม่มีการจองที่จะถึงเลย ไม่ส่ง`);
+    await save({ since: now.toISOString(), lastDoneDate: todayISO, lastResult: { date: todayISO, todayCount: 0, upcomingCount: 0, newCount: 0, skipped: 'empty' } });
     return { skipped: 'empty' };
   }
 
@@ -1206,6 +1204,7 @@ async function runDailyRoomSummary(env, now = new Date()) {
   const lastResult = {
     date: todayISO,
     todayCount: summary.todayCount,
+    upcomingCount: summary.upcomingCount,
     newCount: summary.newCount,
     sent: result.sent,
     total: result.total,
@@ -1216,7 +1215,7 @@ async function runDailyRoomSummary(env, now = new Date()) {
     ? { since: now.toISOString(), lastDoneDate: todayISO, lastSentAt: now.toISOString(), lastResult }
     : { lastResult });
 
-  console.log(`[Daily Summary] ${todayISO} — วันนี้ ${summary.todayCount}, จองใหม่ ${summary.newCount}, sent=${result.sent}/${result.total}`);
+  console.log(`[Daily Summary] ${todayISO} — วันนี้ ${summary.todayCount}, ที่จะถึง ${summary.upcomingCount}, ใหม่ ${summary.newCount}, sent=${result.sent}/${result.total}`);
   if (!delivered) console.error(`[Daily Summary] ส่งไม่สำเร็จ: ${lastResult.error}`);
   return { ...lastResult, text: summary.text };
 }
